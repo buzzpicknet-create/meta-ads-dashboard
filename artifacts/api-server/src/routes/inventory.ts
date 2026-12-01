@@ -568,15 +568,24 @@ router.get("/inventory/no-movement", async (_req: Request, res: Response) => {
       );
     }
 
+    const cutoff = Date.now() - NO_MOVEMENT_DAYS * 86400000;
     const activeProductIds = results.flatMap(({ source, payload }) =>
       (payload.data || [])
-        .filter((item) => Number(item.sold30 || 0) > 0)
+        .filter((item) => {
+          const lastSale = item.lastSaleAt ? Date.parse(item.lastSaleAt) : NaN;
+          if (Number.isFinite(lastSale)) return lastSale >= cutoff;
+          if (Number(item.sold7 || 0) > 0) return true;
+          if (Number(item.sold14 || 0) > 0) {
+            throw new Error(`${source.label}: missing lastSaleAt for recent sales`);
+          }
+          return false;
+        })
         .map((item) => sourceNumericProductId(source.key, item.productId))
     );
 
     res.setHeader("Cache-Control", "private, no-store");
     res.json({
-      sinceDate: new Date(Date.now() - NO_MOVEMENT_DAYS * 86400000).toISOString(),
+      sinceDate: new Date(cutoff).toISOString(),
       activeProductIds,
       available: true,
       source: "multi-erp-shipment-out-movements",
