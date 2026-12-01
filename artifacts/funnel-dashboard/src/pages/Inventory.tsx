@@ -756,6 +756,8 @@ export default function InventoryPage() {
   const fetchNoMovement = useCallback(async () => {
     setLoadingMovement(true);
     setMovementError(null);
+    setNoMovementIds(null);
+    setMovementSince(null);
     try {
       const res = await fetch(`/api/inventory/no-movement`, { credentials: "include" });
       if (!res.ok) throw new Error(`${res.status}`);
@@ -850,14 +852,11 @@ export default function InventoryPage() {
     }
   }, [salesRates]);
 
-  // Load movement data when filter is activated + auto-select مخزن السوق
+  // Keep the selected warehouse and refresh movement data with the inventory.
   useEffect(() => {
-    if (stockFilter === "no_movement") {
-      if (noMovementIds === null) fetchNoMovement();
-      // Auto-scope to the alert warehouse
-      setWarehouse(ALERT_WAREHOUSE);
-    }
-  }, [stockFilter, noMovementIds, fetchNoMovement]);
+    if (stockFilter !== "no_movement") return;
+    fetchNoMovement();
+  }, [stockFilter, lastUpdated, fetchNoMovement]);
 
   // Initial load
   useEffect(() => { fetchData(); fetchSalesRates(); fetchMediaAssignments(); }, [fetchData, fetchSalesRates, fetchMediaAssignments]);
@@ -931,8 +930,8 @@ export default function InventoryPage() {
 
     if (stockFilter === "available")    list = list.filter(p => available(p) > 0);
     else if (stockFilter === "zero")    list = list.filter(p => available(p) <= 0);
-    else if (stockFilter === "no_movement" && noMovementIds !== null) {
-      list = list.filter(p => !noMovementIds.has(p.id));
+    else if (stockFilter === "no_movement") {
+      list = noMovementIds === null ? [] : list.filter(p => !noMovementIds.has(p.id));
     }
 
     if (!isAdmin && leaderTeam && (teamOnlyFilter || teamMemberFilter !== "all")) list = list.filter(p => ownedProducts.has(p.id));
@@ -1302,7 +1301,7 @@ export default function InventoryPage() {
               </span>
             )}
             {stockFilter === "no_movement" && movementSince && (
-              <span className="mr-1 text-orange-500">· لا حركة منذ {movementSince}</span>
+              <span className="mr-1 text-orange-500">· لا حركة منذ {new Date(movementSince).toLocaleDateString("ar-EG", { timeZone: "Africa/Cairo" })}</span>
             )}
           </span>
         </div>
@@ -1358,7 +1357,9 @@ export default function InventoryPage() {
                     <td colSpan={isAdmin ? 9 : 8} className="text-center py-16 text-muted-foreground">
                       {stockFilter === "no_movement" && loadingMovement
                         ? "جاري تحميل بيانات الحركة..."
-                        : "لا توجد أصناف مطابقة للبحث"}
+                        : stockFilter === "no_movement" && movementError
+                          ? "تعذر تحميل حركة المبيعات"
+                          : "لا توجد أصناف مطابقة للبحث"}
                     </td>
                   </tr>
                 ) : (
