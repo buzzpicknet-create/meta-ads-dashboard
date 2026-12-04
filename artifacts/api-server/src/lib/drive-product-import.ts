@@ -84,7 +84,27 @@ export async function listDriveImages(folderId:string,pageToken?:string) {
 export async function checkDriveImage(folderId:string,id:string) {
   if(!validDriveId(folderId))throw new DriveImportError("معرف الفولدر غير صالح.");
   const file=await metadata(id);
-  if(file.trashed||!file.parents?.includes(folderId)||!allowed.has(file.mimeType))throw new DriveImportError("الصورة ليست داخل الفولدر المحدد أو صيغة غير مدعومة.");
+  if(file.trashed||!allowed.has(file.mimeType))throw new DriveImportError("الصورة محذوفة أو صيغتها غير مدعومة.");
+  // Public API-key file metadata may omit parents even though the folder listing
+  // is accessible. Verify membership using the authoritative folder query instead
+  // of trusting a client-provided file ID or dropping the membership check.
+  let inside=file.parents?.includes(folderId)??false;
+  if(!inside){
+    const escapedName=file.name.replace(/\\/g,"\\\\").replace(/'/g,"\\'");
+    let pageToken:string|undefined;
+    do {
+      const response=await driveFetch("files",{
+        q:"'"+folderId+"' in parents and trashed = false and name = '"+escapedName+"'",
+        fields:"nextPageToken,files(id)",pageSize:"100",
+        supportsAllDrives:"true",includeItemsFromAllDrives:"true",
+        ...(pageToken?{pageToken}:{})
+      });
+      const page=await response.json() as {files?:{id:string}[];nextPageToken?:string};
+      inside=!!page.files?.some(f=>f.id===id);
+      pageToken=page.nextPageToken;
+    }while(!inside&&pageToken);
+  }
+  if(!inside)throw new DriveImportError("الصورة ليست داخل الفولدر المحدد.");
   if(Number(file.size??0)>MAX_BYTES)throw new DriveImportError("الصورة أكبر من 12 ميجابايت.");
   return file;
 }
