@@ -50,6 +50,7 @@ async function ensureTable() {
       channel_name TEXT,
       status VARCHAR(30) NOT NULL DEFAULT 'new',
       is_favorite BOOLEAN NOT NULL DEFAULT FALSE,
+      archived_at TIMESTAMPTZ,
       category VARCHAR(100),
       notes TEXT,
       supplier_url TEXT,
@@ -67,6 +68,7 @@ async function ensureTable() {
   await query(`ALTER TABLE product_hunting_items ADD COLUMN IF NOT EXISTS cost_price NUMERIC(12,2)`);
   await query(`ALTER TABLE product_hunting_items ADD COLUMN IF NOT EXISTS cost_currency VARCHAR(10) DEFAULT 'CNY'`);
   await query(`ALTER TABLE product_hunting_items ADD COLUMN IF NOT EXISTS media JSONB NOT NULL DEFAULT '[]'::jsonb`);
+  await query(`ALTER TABLE product_hunting_items ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ`);
   await query(`CREATE INDEX IF NOT EXISTS idx_product_hunting_status ON product_hunting_items(status)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_product_hunting_created ON product_hunting_items(created_at DESC)`);
 }
@@ -599,7 +601,9 @@ router.get("/product-hunting", async (req: Request, res: Response) => {
     const q = typeof req.query.q === "string" ? req.query.q.trim() : "";
     const favorite = req.query.favorite === "true";
     const params: unknown[] = [];
-    const where: string[] = [];
+    const archived = req.query.archived === "true";
+    const archiveScope = archived ? "archived_at IS NOT NULL" : "archived_at IS NULL";
+    const where: string[] = [archiveScope];
 
     if (status && STATUSES.has(status)) {
       params.push(status);
@@ -615,10 +619,11 @@ router.get("/product-hunting", async (req: Request, res: Response) => {
       `SELECT * FROM product_hunting_items ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY is_favorite DESC, created_at DESC LIMIT 500`,
       params,
     );
-    const statsRows = await query<{ status: string; count: string }>(`SELECT status, COUNT(*)::text AS count FROM product_hunting_items GROUP BY status`);
-    const favorites = await query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM product_hunting_items WHERE is_favorite = TRUE`);
-    const total = await query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM product_hunting_items`);
-    const stats: Record<string, number> = { total: Number(total[0]?.count ?? 0), favorites: Number(favorites[0]?.count ?? 0) };
+    const statsRows = await query<{ status: string; count: string }>(`SELECT status, COUNT(*)::text AS count FROM product_hunting_items WHERE ${archiveScope} GROUP BY status`);
+    const favorites = await query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM product_hunting_items WHERE ${archiveScope} AND is_favorite = TRUE`);
+    const total = await query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM product_hunting_items WHERE ${archiveScope}`);
+    const archives = await query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM product_hunting_items WHERE archived_at IS NOT NULL`);
+    const stats: Record<string, number> = { total: Number(total[0]?.count ?? 0), favorites: Number(favorites[0]?.count ?? 0), archived: Number(archives[0]?.count ?? 0) };
     for (const row of statsRows) stats[row.status] = Number(row.count);
     res.json({ items: rows, stats });
   } catch (error) {
@@ -722,6 +727,41 @@ router.post("/product-hunting/:id/refresh", async (req: Request, res: Response) 
   } catch (error) {
     console.error("product-hunting refresh error", error);
     res.status(500).json({ error: "تعذر تحديث وسائط Telegram" });
+  }
+});
+
+
+router.post("/product-hunting/bulk", async (req: Request, res: Response) => {
+  try {
+    await ensureTable();
+    const {ids, action, status, confirm_delete} = req.body ?? {};
+    if (!Array.isArray(ids) || ids.length < 1 || ids.length > 500 || !ids.every((id:unknown) => typeof id === "number" && Number.isSafeInteger(id) && id > 0 && id <= 2147483647)) {
+      return res.status(400).json({error:"اختر من 1 إلى 500 منتج صالح"});
+    }
+    const unique = [...new Set<number>(ids)];
+    let rows:{id:number}[];
+    switch(action) {
+      case "status":
+        if(typeof status !== "string" || !STATUSES.has(status))return res.status(400).json({error:"الحالة غير صالحة"});
+        rows=await query<{id:number}>("UPDATE product_hunting_items SET status=$2, updated_at=NOW() WHERE id=ANY($1::int[]) RETURNING id",[unique,status]);
+        break;
+      case "archive":
+        rows=await query<{id:number}>("UPDATE product_hunting_items SET archived_at=NOW(), updated_at=NOW() WHERE id=ANY($1::int[]) AND archived_at IS NULL RETURNING id",[unique]);
+        break;
+      case "restore":
+        rows=await query<{id:number}>("UPDATE product_hunting_items SET archived_at=NULL, updated_at=NOW() WHERE id=ANY($1::int[]) AND archived_at IS NOT NULL RETURNING id",[unique]);
+        break;
+      case "delete":
+        if(confirm_delete!==true)return res.status(400).json({error:"الحذف النهائي يحتاج تأكيداً"});
+        rows=await query<{id:number}>("DELETE FROM product_hunting_items WHERE id=ANY($1::int[]) RETURNING id",[unique]);
+        break;
+      default:
+        return res.status(400).json({error:"الإجراء غير صالح"});
+    }
+    return res.json({ok:true,count:rows.length,ids:rows.map(r=>r.id)});
+  }catch(error){
+    console.error("product hunting bulk error",error instanceof Error?error.name:"unknown");
+    return res.status(500).json({error:"تعذر تنفيذ الإجراء الجماعي. لم يتم تأكيد أي تغيير."});
   }
 });
 
