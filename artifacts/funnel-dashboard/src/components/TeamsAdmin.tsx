@@ -36,7 +36,7 @@ export default function TeamsAdmin(){
   {teams.map(t=><div key={t.id} className="rounded-lg border p-3 space-y-3">
    <h3 className="font-semibold">{t.name} <span className="text-xs text-muted-foreground">— القائد: {t.leader_name}</span></h3>
    <div className="text-sm">الأعضاء: {t.members.map(m=>m.username).join("، ")||"لا يوجد"} — المنتجات التابعة للفريق: {productCounts[t.id] ?? "…"}</div>
-   <div className="flex gap-2"><select className="rounded border bg-background p-2 text-sm" defaultValue="" id={"member-"+t.id}><option value="">إضافة عضو</option>{buyers.filter(u=>!t.members.some(m=>m.user_id===u.id)).map(u=><option key={u.id} value={u.id}>{u.username}</option>)}</select><button className="rounded border px-3 py-1" disabled={busy} onClick={()=>{const el=document.getElementById("member-"+t.id) as HTMLSelectElement;if(el?.value)write("/teams/"+t.id+"/members","PUT",{user_id:Number(el.value)})}}>إضافة</button></div>
+   <div className="flex gap-2"><select className="rounded border bg-background p-2 text-sm" defaultValue="" id={"member-"+t.id}><option value="">إضافة عضو</option>{buyers.filter(u=>!t.members.some(m=>m.user_id===u.id)).map(u=><option key={u.id} value={u.id}>{u.username}{teams.filter(other=>other.id!==t.id&&other.members.some(m=>m.user_id===u.id)).length>0?" (عضو في فريق آخر)":""}</option>)}</select><button className="rounded border px-3 py-1" disabled={busy} onClick={()=>{const el=document.getElementById("member-"+t.id) as HTMLSelectElement;if(el?.value)write("/teams/"+t.id+"/members","PUT",{user_id:Number(el.value)})}}>إضافة</button></div>
    <div className="border-t pt-3 space-y-2">
      <p className="text-sm font-semibold">إدارة أعضاء الفريق</p>
      {t.members.map(m=><div key={m.user_id} className="flex items-center justify-between gap-2 rounded border p-2 text-sm">
@@ -49,7 +49,7 @@ export default function TeamsAdmin(){
        <select className="rounded border bg-background p-2 text-sm" value={t.leader_user_id} onChange={e=>{const next=Number(e.target.value);if(window.confirm("تغيير قائد الفريق؟"))write("/teams/"+t.id,"PATCH",{name:t.name,leader_user_id:next})}}>
         {buyers.map(u=><option key={u.id} value={u.id}>{u.username}</option>)}
        </select>
-       <button className="rounded border border-red-400 px-3 py-2 text-sm text-red-600 disabled:opacity-50" disabled={busy} onClick={()=>{if(window.confirm(`حذف فريق "${t.name}" نهائيًا؟ الأعضاء (بما فيهم القائد) سيرجعون ميديا باير بدون فريق، والتاسكات المسندة ستظل لأصحابها، وغير المسندة ستنتقل للقائد كمهام فردية.`))write("/teams/"+t.id,"DELETE",undefined)}}>حذف الفريق</button>
+       <button className="rounded border border-red-400 px-3 py-2 text-sm text-red-600 disabled:opacity-50" disabled={busy} onClick={()=>{if(window.confirm(`حذف فريق "${t.name}" نهائيًا؟ سيتم حذف عضويتهم في هذا الفريق فقط، وتظل عضوياتهم في الفرق الأخرى. التاسكات المسندة ستظل لأصحابها، وغير المسندة ستنتقل للقائد كمهام فردية.`))write("/teams/"+t.id,"DELETE",undefined)}}>حذف الفريق</button>
      </div>
    </div>
   </div>)}
