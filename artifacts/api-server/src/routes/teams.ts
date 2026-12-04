@@ -37,7 +37,8 @@ export async function initTeams() {
       await client.query("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS team_scope_locked BOOLEAN NOT NULL DEFAULT FALSE");
       await client.query(`UPDATE tasks t SET team_id=COALESCE(
         (SELECT r.team_id FROM buyer_team_reviews r WHERE r.task_id=t.id AND r.team_id IS NOT NULL),
-        ${effectiveTaskTeam("t")})
+        ${effectiveTaskTeam("t")},
+        (SELECT CASE WHEN COUNT(*)=1 THEN MIN(m.team_id) END FROM buyer_team_members m WHERE m.user_id=t.assigned_to_id))
         WHERE t.team_id IS NULL AND NOT t.team_scope_locked`);
       await client.query("UPDATE tasks SET daily_team_key=team_id WHERE task_kind='daily_product_followup' AND team_id IS NOT NULL AND daily_team_key=0");
       await client.query("UPDATE tasks SET team_scope_locked=TRUE WHERE NOT team_scope_locked");
@@ -45,6 +46,7 @@ export async function initTeams() {
       await client.query("ALTER TABLE buyer_team_members DROP CONSTRAINT IF EXISTS buyer_team_members_pkey");
       await client.query("ALTER TABLE buyer_team_members ADD CONSTRAINT buyer_team_members_pkey PRIMARY KEY(user_id,team_id)");
       await client.query("INSERT INTO buyer_team_members(user_id,team_id) SELECT leader_user_id,id FROM buyer_teams ON CONFLICT(user_id,team_id) DO NOTHING");
+      await client.query("DROP INDEX IF EXISTS idx_tasks_daily_product_buyer_grouped");
       await client.query("INSERT INTO schema_migrations(id) VALUES ('multi_team_membership_v1')");
     }
     await client.query("CREATE INDEX IF NOT EXISTS idx_buyer_team_members_team ON buyer_team_members(team_id,user_id)");
