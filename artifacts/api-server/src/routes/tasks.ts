@@ -88,6 +88,7 @@ interface Task {
   created_at: string;
   updated_at: string;
   team_name?: string | null;
+  team_id?: number | null;
   task_kind?: string;
   parent_task_id?: number | null;
   platform?: string | null;
@@ -186,18 +187,20 @@ export async function generateDailyProductFollowupTasks(): Promise<{ created: nu
     platform: "meta" | "google" | "tiktok";
     assigned_to_id: number;
     assigned_to_name: string;
+    team_id: number | null;
   }>(`
     SELECT
       a.inventory_product_id,
       a.product_name,
       a.source_store,
       a.platform,
-      COALESCE(pd.assigned_to_id,a.assigned_to_id) AS assigned_to_id,
+      COALESCE(du.id,a.assigned_to_id) AS assigned_to_id,
+      team.id AS team_id,
       COALESCE(du.username,a.assigned_to_name) AS assigned_to_name
     FROM inventory_media_assignments a
-    LEFT JOIN buyer_teams team ON team.leader_user_id=a.assigned_to_id
+    LEFT JOIN LATERAL (SELECT id FROM buyer_teams WHERE leader_user_id=a.assigned_to_id ORDER BY id LIMIT 1) team ON TRUE
     LEFT JOIN buyer_team_platform_delegations pd ON pd.inventory_product_id=a.inventory_product_id AND pd.team_id=team.id AND pd.platform=a.platform
-    LEFT JOIN users du ON du.id=pd.assigned_to_id AND du.deleted_at IS NULL
+    LEFT JOIN users du ON du.id=pd.assigned_to_id AND du.deleted_at IS NULL AND EXISTS (SELECT 1 FROM buyer_team_members m WHERE m.team_id=team.id AND m.user_id=du.id)
     INNER JOIN users u ON u.id = COALESCE(du.id,a.assigned_to_id)
     WHERE a.is_active = TRUE
       AND u.deleted_at IS NULL
@@ -216,6 +219,7 @@ export async function generateDailyProductFollowupTasks(): Promise<{ created: nu
     source_store: string;
     assigned_to_id: number;
     assigned_to_name: string;
+    team_id: number | null;
     platforms: Array<"meta" | "google" | "tiktok">;
   };
 
@@ -229,13 +233,14 @@ export async function generateDailyProductFollowupTasks(): Promise<{ created: nu
       continue;
     }
 
-    const key = `${a.inventory_product_id}:${a.assigned_to_id}`;
+    const key = `${a.inventory_product_id}:${a.assigned_to_id}:${a.team_id ?? 0}`;
     const group = grouped.get(key) ?? {
       inventory_product_id: a.inventory_product_id,
       product_name: a.product_name,
       source_store: a.source_store,
       assigned_to_id: a.assigned_to_id,
       assigned_to_name: a.assigned_to_name,
+      team_id: a.team_id,
       platforms: [],
     };
     if (!group.platforms.includes(a.platform)) group.platforms.push(a.platform);
@@ -264,15 +269,15 @@ export async function generateDailyProductFollowupTasks(): Promise<{ created: nu
         inventory_snapshot,
         task_kind,
         platform,
-        daily_followup_date
+        daily_followup_date, team_id, daily_team_key
       )
       VALUES (
         $1,$2,$3,$4,
         (($5::date + TIME '21:00') AT TIME ZONE 'Africa/Cairo'),
         $6,$7,NULL,'النظام',$8,$9,
-        'daily_product_followup',NULL,$5::date
+        'daily_product_followup',NULL,$5::date,$10,COALESCE($10::integer,0)
       )
-      ON CONFLICT (inventory_product_id, assigned_to_id, daily_followup_date)
+      ON CONFLICT (inventory_product_id, assigned_to_id, daily_followup_date, daily_team_key)
       WHERE task_kind = 'daily_product_followup'
         AND daily_followup_date IS NOT NULL
         AND platform IS NULL
@@ -298,6 +303,7 @@ export async function generateDailyProductFollowupTasks(): Promise<{ created: nu
         storeName: group.source_store,
         availableStock,
       }),
+      group.team_id,
     ]);
 
     const taskId = rows[0]?.id;
@@ -421,8 +427,7 @@ router.get("/tasks", async (req, res) => {
           deadline ASC
       `)
     : teamId ? await query<Task>(`
-        SELECT * FROM tasks WHERE team_id=$2 OR assigned_to_id = $1 OR assigned_to_id IN
-          (SELECT user_id FROM buyer_team_members WHERE team_id=$2)
+        SELECT * FROM tasks WHERE team_id=$2 OR assigned_to_id = $1
         ORDER BY deadline ASC
       `, [userId,teamId]) : await query<Task>(`
         SELECT * FROM tasks WHERE assigned_to_id = $1
@@ -460,10 +465,10 @@ router.get("/tasks/by-product/:productId", async (req, res) => {
 
   const rows = await query<Task>(`
     SELECT * FROM tasks
-    WHERE inventory_product_id = $1
+    WHERE inventory_product_id = $1 AND ($2::boolean OR assigned_to_id=$3 OR team_id IN (SELECT id FROM buyer_teams WHERE leader_user_id=$3))
     ORDER BY created_at DESC
     LIMIT 20
-  `, [productId]);
+  `, [productId,req.session!.role==="admin",req.session!.userId]);
 
   const withMedia = await attachMedia(rows.map(t => ({ ...t, opus_score: calcScore(t) })));
   res.json(withMedia);
@@ -693,13 +698,13 @@ router.post("/tasks", async (req, res) => {
   }
   const { title, product_name, assigned_to_id, assigned_to_name, deadline, success_metric, notes } =
     req.body as Partial<Task>;
-  const team_id = req.body.team_id == null ? null : Number(req.body.team_id);
+  const team_id = req.session!.role !== "admin" ? await leaderTeam(req.session!.userId) : req.body.team_id == null ? null : Number(req.body.team_id);
   if(team_id!==null){
-    if(req.session!.role!=="admin")return res.status(403).json({error:"إسناد المهمة للفريق متاح للأدمن فقط"});
+
     if(!Number.isSafeInteger(team_id))return res.status(400).json({error:"رقم الفريق غير صحيح"});
     const exists=await query("SELECT 1 FROM buyer_teams WHERE id=$1",[team_id]);
     if(!exists.length)return res.status(404).json({error:"الفريق غير موجود"});
-    if(req.body.assigned_to_id!=null)return res.status(400).json({error:"اختر الفريق أو الشخص، مش الاتنين"});
+    if(req.session!.role==="admin" && req.body.assigned_to_id!=null)return res.status(400).json({error:"اختر الفريق أو الشخص، مش الاتنين"});
   }
   const inventory_product_id = (req.body.inventory_product_id as number) ?? null;
   const inventory_snapshot = req.body.inventory_snapshot ?? null;
@@ -1151,7 +1156,7 @@ router.get("/tasks/:id/notes", async (req, res) => {
 
   const [task] = await query<Task>(`SELECT * FROM tasks WHERE id = $1`, [id]);
   if (!task) return res.status(404).json({ error: "المهمة غير موجودة" });
-  if (role !== "admin" && task.assigned_to_id !== userId)
+  if (role !== "admin" && task.assigned_to_id !== userId && !(await query("SELECT 1 FROM buyer_teams WHERE id=$1 AND leader_user_id=$2",[task.team_id ?? null,userId])).length)
     return res.status(403).json({ error: "غير مصرح" });
 
   const rows = await query<TaskNote>(
