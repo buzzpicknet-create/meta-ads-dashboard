@@ -3,7 +3,7 @@ import { FolderOpen, RefreshCw, X, CheckCircle2, AlertCircle, Image as ImageIcon
 
 type DriveFile = { id: string; name: string; mime_type: string; size: number; too_large: boolean; imported: boolean };
 type Result = { status: "imported" | "duplicate" | "failed"; message: string };
-type DriveConfig = { configured: boolean; service_account_email: string | null };
+type DriveConfig = { configured: boolean; mode?: "service_account" | "api_key" | null; service_account_email: string | null };
 
 async function api(path: string, body?: unknown) {
   const res = await fetch("/api/product-hunting/drive/" + path, {
@@ -95,7 +95,8 @@ export default function DriveProductImport({ onClose, onDone }: { onClose: () =>
           <button type="button" onClick={onClose} disabled={busy} aria-label="إغلاق" className="p-2 rounded-lg hover:bg-muted disabled:opacity-40"><X className="h-5 w-5"/></button>
         </header>
         <div className="p-4 space-y-4">
-          {config && !config.configured && <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm">ربط Drive غير مفعّل بعد. يلزم ضبط حساب خدمة Google بصلاحية القراءة فقط في إعدادات Render. لا تحتاج إلى جعل الفولدر عاماً.</div>}
+          {config && !config.configured && <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-sm">ربط Drive غير مفعّل بعد. راجع مفتاح Google API الموجود في Render، أو اربط حساب خدمة بصلاحية القراءة للفولدر الخاص.</div>}
+          {config?.mode==="api_key" && <div className="rounded-xl bg-muted/50 p-3 text-xs">متصل بمفتاح Google API الموجود. استخدم فولدر مشارك بالفعل بصلاحية Anyone with the link — Viewer. الفولدر الخاص يحتاج حساب خدمة.</div>}
           {config?.service_account_email && <div className="rounded-xl bg-muted/50 p-3 text-xs">شارك الفولدر بصلاحية Viewer مع: <span dir="ltr" className="select-all break-all font-mono">{config.service_account_email}</span></div>}
           <div className="flex flex-col sm:flex-row gap-2">
             <input type="url" dir="ltr" value={url} onChange={e=>setUrl(e.target.value)} placeholder="https://drive.google.com/drive/folders/..." disabled={busy} className="flex-1 min-w-0 rounded-xl border border-input bg-background px-3 py-2 text-sm"/>
