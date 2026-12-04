@@ -17,6 +17,7 @@ import "./lib/job-handlers"; // registers all job handlers
 import bcrypt from "bcryptjs";
 import cron from "node-cron";
 import { generateDailyProductFollowupTasks } from "./routes/tasks";
+import { initTeams } from "./routes/teams";
 
 async function runMigrations() {
   // Session store table (for connect-pg-simple)
@@ -680,6 +681,7 @@ async function runMigrations() {
   await query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS task_kind TEXT NOT NULL DEFAULT 'manual'`);
   await query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS platform TEXT`);
   await query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS daily_followup_date DATE`);
+  await query("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS daily_team_key INTEGER NOT NULL DEFAULT 0");
   await query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS admin_highlighted BOOLEAN NOT NULL DEFAULT FALSE`);
   await query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS admin_highlight_note_id INT`);
   await query(`ALTER TABLE tasks ADD COLUMN IF NOT EXISTS admin_highlighted_at TIMESTAMPTZ`);
@@ -690,8 +692,8 @@ async function runMigrations() {
     WHERE task_kind = 'daily_product_followup' AND daily_followup_date IS NOT NULL
   `);
   await query(`
-    CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_daily_product_buyer_grouped
-    ON tasks (inventory_product_id, assigned_to_id, daily_followup_date)
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_tasks_daily_team_buyer_grouped
+    ON tasks (inventory_product_id, assigned_to_id, daily_followup_date, daily_team_key)
     WHERE task_kind = 'daily_product_followup'
       AND daily_followup_date IS NOT NULL
       AND platform IS NULL
@@ -956,7 +958,7 @@ async function runMigrations() {
         $10,
         $11::timestamptz,
         $12
-      ON CONFLICT (inventory_product_id, assigned_to_id, daily_followup_date)
+      ON CONFLICT (inventory_product_id, assigned_to_id, daily_followup_date, daily_team_key)
       WHERE task_kind = 'daily_product_followup'
         AND daily_followup_date IS NOT NULL
         AND platform IS NULL
@@ -1168,6 +1170,8 @@ async function runMigrations() {
   await query(`CREATE INDEX IF NOT EXISTS idx_lp_records_published ON landing_page_records (published_at DESC)`);
   await query(`CREATE INDEX IF NOT EXISTS idx_lp_records_product ON landing_page_records (product_id)`);
 
+  await initTeams();
+  await query("DROP INDEX IF EXISTS idx_tasks_daily_product_buyer_grouped");
   logger.info("Database migrations complete");
 }
 
