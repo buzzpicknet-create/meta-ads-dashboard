@@ -37,6 +37,7 @@ function cairoLocalPlusHours(hours: number) {
 }
 
 function mediaObjectPath(url: string) {
+  if (/^\/api\/storage\/objects\/uploads\/[a-f0-9-]{36}$/i.test(url)) return url.replace("/api/storage","");
   const match = url.match(/\/api\/telegram-product-bot\/media\/([^/?#]+)/);
   if (match) return `/objects/telegram-product/${decodeURIComponent(match[1])}`;
   // Store-hosted Product Hunting media (Odoo and other public product pages)
