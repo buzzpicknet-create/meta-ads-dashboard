@@ -22,7 +22,8 @@ function serviceAccount() {
 }
 export function driveConfig() {
   const account=serviceAccount();
-  return {configured:!!account,service_account_email:account?.email??null};
+  const hasApiKey=!!process.env.GOOGLE_API_KEY?.trim();
+  return {configured:!!account||hasApiKey,mode:account?"service_account":hasApiKey?"api_key":null,service_account_email:account?.email??null};
 }
 async function accessToken() {
   const account=serviceAccount();
@@ -48,14 +49,21 @@ async function driveFetch(path:string, params:Record<string,string>={}) {
   Object.entries(params).forEach(([k,v])=>url.searchParams.set(k,v));
   let r:Response;
   try {
-    r=await fetch(url,{headers:{authorization:"Bearer "+await accessToken()},signal:AbortSignal.timeout(25000),redirect:"error"});
+    const headers:Record<string,string>={};
+    if(serviceAccount())headers.authorization="Bearer "+await accessToken();
+    else {
+      const key=process.env.GOOGLE_API_KEY?.trim();
+      if(!key)throw new DriveImportError("ربط Google Drive غير مكتمل. راجع إعدادات GOOGLE_API_KEY أو حساب الخدمة في Render.",503);
+      url.searchParams.set("key",key);
+    }
+    r=await fetch(url,{headers,signal:AbortSignal.timeout(25000),redirect:"error"});
   }catch(e){
     if(e instanceof DriveImportError)throw e;
     throw new DriveImportError("تعذر الاتصال بـ Google Drive. حاول مرة أخرى.",502);
   }
   if(!r.ok){
     await r.body?.cancel().catch(()=>{});
-    if(r.status===404||r.status===403)throw new DriveImportError("الفولدر أو الصورة غير متاحين. شارك الفولدر مع حساب الخدمة بصلاحية Viewer وتأكد من تفعيل Drive API.",403);
+    if(r.status===404||r.status===403)throw new DriveImportError(serviceAccount()?"الفولدر أو الصورة غير متاحين. شارك الفولدر مع حساب الخدمة بصلاحية Viewer وتأكد من تفعيل Drive API.":"الوصول للفولدر أو الصورة غير متاح بمفتاح API الحالي. استخدم فولدر مشارك بالفعل بصلاحية Anyone with the link — Viewer، أو اربط حساب خدمة للفولدر الخاص.",403);
     throw new DriveImportError("Google Drive لم يتمكن من إكمال الطلب ("+r.status+").",502);
   }
   return r;
