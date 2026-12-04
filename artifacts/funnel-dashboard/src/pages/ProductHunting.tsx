@@ -1,4 +1,5 @@
 import ProductHuntingTaskModal from "@/components/ProductHuntingTaskModal";
+import DriveProductImport from "@/components/DriveProductImport";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Search, Plus, Star, ExternalLink, RefreshCw, PackageSearch, Heart, Clock3, CheckCircle2, FlaskConical, Trash2, Pencil, X, Save, Tag, Banknote, Link2, Images, Video, ChevronLeft, ChevronRight } from "lucide-react";
@@ -67,6 +68,7 @@ const statusMeta: Record<string, { label: string; className: string }> = {
 };
 
 function domainLabel(type: string) {
+  if (type === "google_drive") return "Google Drive";
   if (type === "telegram") return "Telegram";
   if (type === "tiktok") return "TikTok";
   if (type === "aliexpress") return "AliExpress";
@@ -90,6 +92,7 @@ export default function ProductHuntingPage() {
   const [stats, setStats] = useState<Stats>({});
   const [loading, setLoading] = useState(true);
   const [adding, setAdding] = useState(false);
+  const [driveOpen, setDriveOpen] = useState(false);
   const [refreshingId, setRefreshingId] = useState<number | null>(null);
   const [link, setLink] = useState("");
   const [queryText, setQueryText] = useState("");
@@ -292,6 +295,7 @@ export default function ProductHuntingPage() {
         </div>
       )}
 
+      {driveOpen && <DriveProductImport onClose={()=>setDriveOpen(false)} onDone={load}/>}
       {taskProduct && <ProductHuntingTaskModal product={taskProduct} onClose={()=>setTaskProduct(null)} onDone={msg=>{setTaskProduct(null);setMessage(msg);}} />}
 
       {viewer && viewerItem && (
@@ -406,6 +410,7 @@ export default function ProductHuntingPage() {
           <button onClick={addProduct} disabled={adding || !link.trim()} className="h-11 px-5 rounded-xl bg-primary text-primary-foreground font-semibold text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50">
             {adding ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />} إضافة المنتج
           </button>
+          <button type="button" onClick={()=>setDriveOpen(true)} className="h-11 px-5 rounded-xl border border-input bg-background font-semibold text-sm inline-flex items-center justify-center gap-2"><Images className="h-4 w-4"/> استيراد من Google Drive</button>
         </div>
       </section>
 
