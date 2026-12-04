@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import * as cheerio from "cheerio";
 import { query } from "../lib/db";
+import { driveConfig, DriveImportError, folderIdFromLink, listDriveImages, checkDriveImage, downloadDriveImage, saveDriveImage, driveSourceUrl, validDriveId } from "../lib/drive-product-import";
 
 const router = Router();
 router.use("/product-hunting", (req: Request, res: Response, next) => {
@@ -522,6 +523,74 @@ async function refreshExistingTelegram(id: number, sourceUrl: string) {
   );
   return { item: rows[0], media_count: media.length, scraped };
 }
+
+
+function driveError(res:Response,error:unknown) {
+  if(error instanceof DriveImportError)return res.status(error.status).json({error:error.message});
+  console.error("drive product import error",error instanceof Error?error.name:"unknown");
+  return res.status(500).json({error:"تعذر إتمام الاستيراد من Google Drive. حاول مرة أخرى."});
+}
+router.get("/product-hunting/drive/config", (_req,res)=>res.json(driveConfig()));
+router.post("/product-hunting/drive/list", async(req,res)=>{
+  try {
+    await ensureTable();
+    const folderId=folderIdFromLink(String(req.body?.folder_url??""));
+    const token=typeof req.body?.page_token==="string"?req.body.page_token:undefined;
+    if(token&&token.length>2000)throw new DriveImportError("رمز الصفحة غير صالح");
+    const result=await listDriveImages(folderId,token);
+    const urls=result.files.map(f=>driveSourceUrl(f.id));
+    const existing=await query<{normalized_url:string}>("SELECT normalized_url FROM product_hunting_items WHERE normalized_url=ANY($1::text[])",[urls]);
+    const found=new Set(existing.map(f=>f.normalized_url));
+    res.json({...result,folder_id:folderId,files:result.files.map(f=>({...f,imported:found.has(driveSourceUrl(f.id))}))});
+  }catch(error){return driveError(res,error);}
+});
+router.get("/product-hunting/drive/preview/:folderId/:fileId", async(req,res)=>{
+  try{
+    const file=await checkDriveImage(String(req.params.folderId),String(req.params.fileId));
+    const bytes=await downloadDriveImage(file);
+    res.set({"Content-Type":file.mimeType,"Cache-Control":"private, max-age=300","X-Content-Type-Options":"nosniff"});
+    res.send(bytes);
+  }catch(error){return driveError(res,error);}
+});
+router.post("/product-hunting/drive/import",async(req,res)=>{
+  let stored: Awaited<ReturnType<typeof saveDriveImage>>|undefined;
+  let committed=false;
+  try{
+    await ensureTable();
+    const folderId=String(req.body?.folder_id??""),fileId=String(req.body?.file_id??"");
+    if(!validDriveId(folderId)||!validDriveId(fileId))throw new DriveImportError("معرف الملف أو الفولدر غير صالح");
+    const source=driveSourceUrl(fileId);
+    const existing=await query<{id:number}>("SELECT id FROM product_hunting_items WHERE normalized_url=$1",[source]);
+    if(existing.length)return res.json({duplicate:true,id:existing[0].id});
+    const file=await checkDriveImage(folderId,fileId);
+    const bytes=await downloadDriveImage(file);
+    const code=file.name.replace(/\.[^.]+$/,"").trim()||fileId;
+    let title=code,category:string|null=null,ai_named=false;
+    if(req.body?.suggest_name===true){
+      try{
+        const {anthropic}=await import("@workspace/integrations-anthropic-ai");
+        const output=await anthropic.messages.create({model:"claude-haiku-4-5",max_tokens:150,messages:[{role:"user",content:[{type:"image",source:{type:"base64",media_type:file.mimeType as "image/jpeg"|"image/png"|"image/webp"|"image/gif",data:bytes.toString("base64")}},{type:"text",text:"Identify the visible product. Return only JSON with title (short Egyptian Arabic product name) and category (Arabic). Do not infer brand, price, or unsupported features. If unclear return empty title."}]}]},{timeout:18000,maxRetries:0});
+        const answer=output.content.find(b=>b.type==="text");
+        if(answer?.type==="text"){
+          const match=answer.text.match(/\{[\s\S]*\}/);
+          if(match){const data=JSON.parse(match[0]);if(typeof data.title==="string"&&data.title.trim()){title=data.title.trim().slice(0,200);ai_named=true;}if(typeof data.category==="string")category=data.category.trim().slice(0,100)||null;}
+        }
+      }catch{/* Optional naming must never prevent import. */}
+    }
+    stored=await saveDriveImage(bytes);
+    const rows=await query<{id:number}>(`INSERT INTO product_hunting_items
+      (source_url,normalized_url,source_type,title,image_url,media,category,notes,added_by_user_id,added_by_name)
+      VALUES($1,$1,'google_drive',$2,$3,$4::jsonb,$5,$6,$7,$8)
+      ON CONFLICT(normalized_url) DO NOTHING RETURNING id`,
+      [source,title,stored.url,JSON.stringify([{type:"image",url:stored.url}]),category,"كود المورد: "+code+" | اسم الملف: "+file.name,req.session!.userId,req.session!.username]);
+    if(!rows.length){await stored.cleanup().catch(()=>{});stored=undefined;return res.json({duplicate:true});}
+    committed=true;
+    return res.status(201).json({id:rows[0].id,duplicate:false,ai_named});
+  }catch(error){
+    if(stored&&!committed)await stored.cleanup().catch(()=>{});
+    return driveError(res,error);
+  }
+});
 
 router.get("/product-hunting", async (req: Request, res: Response) => {
   try {
