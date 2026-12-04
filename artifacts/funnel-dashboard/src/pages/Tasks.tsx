@@ -2594,7 +2594,7 @@ export default function TasksPage() {
         <TaskDetailModal
           task={detailTask}
           isAdmin={isAdmin}
-          isLeader={isLeader}
+          isLeader={isLeader && (detailTask.team_id === leaderTeamId || (!detailTask.team_id && detailTask.assigned_to_id === user?.id && detailTask.task_kind !== "daily_product_followup"))}
           userId={user?.id}
           leaderTeamId={leaderTeamId}
           teamMembers={teamMembers}
