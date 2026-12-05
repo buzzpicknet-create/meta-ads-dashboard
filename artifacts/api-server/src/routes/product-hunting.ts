@@ -14,6 +14,7 @@ type ProductMedia = {
   type: "image" | "video";
   url: string;
   thumbnail_url?: string | null;
+  mime_type?: string;
 };
 
 type WebScrape = {
@@ -508,7 +509,7 @@ async function refreshExistingTelegram(id: number, sourceUrl: string) {
        title = COALESCE(NULLIF(title, ''), $1),
        description = COALESCE(NULLIF(description, ''), $2),
        image_url = COALESCE($3, image_url),
-       media = CASE WHEN jsonb_array_length($4::jsonb) > 0 THEN $4::jsonb ELSE media END,
+       media = CASE WHEN jsonb_array_length($4::jsonb) > 0 THEN $4::jsonb || COALESCE((SELECT jsonb_agg(m.value) FROM jsonb_array_elements(COALESCE(media,'[]'::jsonb)) m(value) WHERE m.value->>'url' LIKE '/api/storage/objects/uploads/%' AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($4::jsonb) n(value) WHERE n.value->>'url'=m.value->>'url')), '[]'::jsonb) ELSE media END,
        channel_name = COALESCE($5, channel_name),
        target_price_egp = COALESCE(target_price_egp, $6),
        updated_at = NOW()
@@ -835,8 +836,10 @@ router.post("/product-hunting/bulk-tasks", async (req: Request, res: Response) =
           if (!objectPath || seen.has(objectPath)) continue;
           seen.add(objectPath);
           const video = item.type === "video";
+          const mime = video ? "video/mp4" : ["image/png","image/webp","image/gif","image/jpeg"].includes(item.mime_type ?? "") ? item.mime_type! : "image/jpeg";
+          const ext = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
           await client.query("INSERT INTO task_media(task_id,original_name,file_path,mime_type,is_primary) VALUES($1,$2,$3,$4,$5)",
-            [task.id,"product-hunting-"+p.id+"-"+seen.size+(video?".mp4":".jpg"),objectPath,video?"video/mp4":"image/jpeg",seen.size===1]);
+            [task.id,"product-hunting-"+p.id+"-"+seen.size+"."+ext,objectPath,mime,seen.size===1]);
         }
       }
       await client.query("UPDATE product_hunting_task_batches SET task_ids=$3 WHERE user_id=$1 AND request_id=$2",[user.userId,request_id,taskIds]);
@@ -876,6 +879,20 @@ router.patch("/product-hunting/:id", async (req: Request, res: Response) => {
     if (typeof req.body?.description === "string") add("description", req.body.description.trim() || null);
     if (typeof req.body?.image_url === "string") add("image_url", req.body.image_url.trim() || null);
     if (Array.isArray(req.body?.media)) add("media", JSON.stringify(req.body.media), "::jsonb");
+    if (req.body?.append_media !== undefined) {
+      const incoming = req.body.append_media;
+      if (req.body.media !== undefined || !Array.isArray(incoming) || incoming.length < 1 || incoming.length > 20 ||
+          !incoming.every((m: any) => m && ["image","video"].includes(m.type) && typeof m.url === "string" &&
+            /^\/api\/storage\/objects\/uploads\/[a-f0-9-]{36}$/i.test(m.url) &&
+            (m.type === "video" ? m.mime_type === "video/mp4" : ["image/jpeg","image/png","image/webp","image/gif"].includes(m.mime_type)))) {
+        return res.status(400).json({error:"ملفات الوسائط غير صالحة"});
+      }
+      const clean = Array.from(new Map(incoming.map((m: any) => [m.url, {type:m.type,url:m.url,mime_type:m.mime_type}])).values());
+      params.push(JSON.stringify(clean));
+      const p = "$" + params.length + "::jsonb";
+      const base = "(CASE WHEN jsonb_array_length(COALESCE(media,'[]'::jsonb))=0 AND NULLIF(image_url,'') IS NOT NULL THEN jsonb_build_array(jsonb_build_object('type','image','url',image_url)) ELSE COALESCE(media,'[]'::jsonb) END)";
+      updates.push("media = " + base + " || COALESCE((SELECT jsonb_agg(m.value ORDER BY m.ord) FROM jsonb_array_elements("+p+") WITH ORDINALITY m(value,ord) WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements("+base+") e(value) WHERE e.value->>'url'=m.value->>'url')), '[]'::jsonb)");
+    }
     if (typeof req.body?.category === "string") add("category", req.body.category.trim() || null);
     if (typeof req.body?.notes === "string") add("notes", req.body.notes.trim() || null);
     if (typeof req.body?.supplier_url === "string") add("supplier_url", req.body.supplier_url.trim() || null);
