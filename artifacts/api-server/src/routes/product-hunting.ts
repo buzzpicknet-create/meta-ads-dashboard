@@ -877,11 +877,18 @@ router.patch("/product-hunting/:id", async (req: Request, res: Response) => {
     if (typeof req.body?.is_favorite === "boolean") add("is_favorite", req.body.is_favorite);
     if (typeof req.body?.title === "string") add("title", req.body.title.trim() || null);
     if (typeof req.body?.description === "string") add("description", req.body.description.trim() || null);
-    if (typeof req.body?.image_url === "string") add("image_url", req.body.image_url.trim() || null);
+    const removing = req.body?.remove_media_urls !== undefined;
+    const removeUrls = removing ? req.body.remove_media_urls : [];
+    if (removing && (req.body.media !== undefined || !Array.isArray(removeUrls) || removeUrls.length < 1 || removeUrls.length > 500 ||
+        !removeUrls.every((url: unknown) => typeof url === "string" && url.length > 0 && url.length <= 8192))) {
+      return res.status(400).json({error:"قائمة حذف الوسائط غير صالحة"});
+    }
+    if (!removing && typeof req.body?.image_url === "string") add("image_url", req.body.image_url.trim() || null);
     if (Array.isArray(req.body?.media)) add("media", JSON.stringify(req.body.media), "::jsonb");
-    if (req.body?.append_media !== undefined) {
-      const incoming = req.body.append_media;
-      if (req.body.media !== undefined || !Array.isArray(incoming) || incoming.length < 1 || incoming.length > 20 ||
+    if (req.body?.append_media !== undefined || removing) {
+      const incoming = req.body?.append_media ?? [];
+      if (req.body.media !== undefined || !Array.isArray(incoming) || incoming.length > 20 ||
+          (!removing && incoming.length < 1) ||
           !incoming.every((m: any) => m && ["image","video"].includes(m.type) && typeof m.url === "string" &&
             /^\/api\/storage\/objects\/uploads\/[a-f0-9-]{36}$/i.test(m.url) &&
             (m.type === "video" ? m.mime_type === "video/mp4" : ["image/jpeg","image/png","image/webp","image/gif","image/avif"].includes(m.mime_type)))) {
@@ -890,8 +897,23 @@ router.patch("/product-hunting/:id", async (req: Request, res: Response) => {
       const clean = Array.from(new Map(incoming.map((m: any) => [m.url, {type:m.type,url:m.url,mime_type:m.mime_type}])).values());
       params.push(JSON.stringify(clean));
       const p = "$" + params.length + "::jsonb";
-      const base = "(CASE WHEN jsonb_array_length(COALESCE(media,'[]'::jsonb))=0 AND NULLIF(image_url,'') IS NOT NULL THEN jsonb_build_array(jsonb_build_object('type','image','url',image_url)) ELSE COALESCE(media,'[]'::jsonb) END)";
-      updates.push("media = " + base + " || COALESCE((SELECT jsonb_agg(m.value ORDER BY m.ord) FROM jsonb_array_elements("+p+") WITH ORDINALITY m(value,ord) WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements("+base+") e(value) WHERE e.value->>'url'=m.value->>'url')), '[]'::jsonb)");
+      let base = "(CASE WHEN jsonb_array_length(COALESCE(media,'[]'::jsonb))=0 AND NULLIF(image_url,'') IS NOT NULL THEN jsonb_build_array(jsonb_build_object('type','image','url',image_url)) ELSE COALESCE(media,'[]'::jsonb) END)";
+      let removed = "";
+      if (removing) {
+        params.push([...new Set<string>(removeUrls)]);
+        removed = "$" + params.length + "::text[]";
+        base = "COALESCE((SELECT jsonb_agg(e.value ORDER BY e.ord) FROM jsonb_array_elements("+base+") WITH ORDINALITY e(value,ord) WHERE NOT (COALESCE(e.value->>'url','')=ANY("+removed+"))), '[]'::jsonb)";
+      }
+      const nextMedia = "("+base+" || COALESCE((SELECT jsonb_agg(m.value ORDER BY m.ord) FROM jsonb_array_elements("+p+") WITH ORDINALITY m(value,ord) WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements("+base+") e(value) WHERE e.value->>'url'=m.value->>'url')"+(removing?" AND NOT (m.value->>'url'=ANY("+removed+"))":"")+"), '[]'::jsonb))";
+      updates.push("media = " + nextMedia);
+      if (removing) {
+        let candidate = "image_url";
+        if (typeof req.body?.image_url === "string") {
+          params.push(req.body.image_url.trim() || null);
+          candidate = "$" + params.length + "::text";
+        }
+        updates.push("image_url = CASE WHEN NULLIF("+candidate+",'') IS NOT NULL AND NOT ("+candidate+"=ANY("+removed+")) THEN "+candidate+" ELSE (SELECT m.value->>'url' FROM jsonb_array_elements("+nextMedia+") WITH ORDINALITY m(value,ord) WHERE m.value->>'type'='image' ORDER BY m.ord LIMIT 1) END");
+      }
     }
     if (typeof req.body?.category === "string") add("category", req.body.category.trim() || null);
     if (typeof req.body?.notes === "string") add("notes", req.body.notes.trim() || null);
