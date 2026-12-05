@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import * as cheerio from "cheerio";
-import { query } from "../lib/db";
+import { pool, query } from "../lib/db";
 import { driveConfig, DriveImportError, folderIdFromLink, listDriveImages, checkDriveImage, downloadDriveImage, saveDriveImage, driveSourceUrl, validDriveId } from "../lib/drive-product-import";
 
 const router = Router();
@@ -762,6 +762,95 @@ router.post("/product-hunting/bulk", async (req: Request, res: Response) => {
   }catch(error){
     console.error("product hunting bulk error",error instanceof Error?error.name:"unknown");
     return res.status(500).json({error:"تعذر تنفيذ الإجراء الجماعي. لم يتم تأكيد أي تغيير."});
+  }
+});
+
+
+router.post("/product-hunting/bulk-tasks", async (req: Request, res: Response) => {
+  const { ids, team_id, store_name, task_title, deadline, notes, request_id } = req.body ?? {};
+  if (!Array.isArray(ids) || ids.length < 1 || ids.length > 500 ||
+      !ids.every((id: unknown) => typeof id === "number" && Number.isSafeInteger(id) && id > 0 && id <= 2147483647) ||
+      !Number.isSafeInteger(team_id) || team_id <= 0 || team_id > 2147483647 ||
+      typeof store_name !== "string" || !store_name.trim() || store_name.length > 200 ||
+      typeof task_title !== "string" || !task_title.trim() || task_title.length > 200 ||
+      typeof deadline !== "string" || !Number.isFinite(Date.parse(deadline)) ||
+      typeof request_id !== "string" || !/^[0-9a-f-]{36}$/i.test(request_id) ||
+      (notes != null && (typeof notes !== "string" || notes.length > 10000))) {
+    return res.status(400).json({ error: "راجع المنتجات والفريق واسم المتجر وعنوان المهمة والموعد النهائي" });
+  }
+  const unique = [...new Set<number>(ids)].sort((a,b)=>a-b);
+  const signature = JSON.stringify([unique, team_id, store_name.trim(), task_title.trim(), deadline, (notes ?? "").trim()]);
+  try {
+    await ensureTable();
+    await query("CREATE TABLE IF NOT EXISTS product_hunting_task_batches (user_id INTEGER NOT NULL, request_id TEXT NOT NULL, signature TEXT NOT NULL, task_ids INTEGER[] NOT NULL DEFAULT '{}', PRIMARY KEY(user_id,request_id))");
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const user = req.session!;
+      await client.query("INSERT INTO product_hunting_task_batches(user_id,request_id,signature) VALUES($1,$2,$3) ON CONFLICT DO NOTHING", [user.userId, request_id, signature]);
+      const batch = (await client.query("SELECT signature,task_ids FROM product_hunting_task_batches WHERE user_id=$1 AND request_id=$2 FOR UPDATE",[user.userId,request_id])).rows[0];
+      if (batch.signature !== signature) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({error:"بيانات الطلب تغيرت. افتح نافذة إنشاء جديدة."});
+      }
+      if (batch.task_ids.length) {
+        await client.query("COMMIT");
+        return res.json({count:batch.task_ids.length,task_ids:batch.task_ids});
+      }
+      if (Date.parse(deadline) <= Date.now()) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({error:"الموعد النهائي يجب أن يكون في المستقبل"});
+      }
+      const team = await client.query("SELECT id FROM buyer_teams WHERE id=$1 FOR KEY SHARE",[team_id]);
+      if (!team.rowCount) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({error:"الفريق غير موجود"});
+      }
+      const products = (await client.query("SELECT id,title,image_url,media FROM product_hunting_items WHERE id=ANY($1::int[]) AND archived_at IS NULL ORDER BY id FOR SHARE",[unique])).rows;
+      if (products.length !== unique.length) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({error:"بعض المنتجات لم تعد نشطة. حدّث الصفحة وأعد التحديد."});
+      }
+      const taskIds: number[] = [];
+      for (const p of products) {
+        const name = String(p.title || "").replace(/https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\/\S+/gi,"").trim() || "منتج #" + p.id;
+        const taskNotes = ["المتجر: " + store_name.trim(), typeof notes === "string" ? notes.trim() : ""].filter(Boolean).join("\n\n");
+        const task = (await client.query(
+          "INSERT INTO tasks(title,product_name,deadline,notes,created_by_id,created_by_name,team_id) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+          [store_name.trim()+" — "+task_title.trim()+" — "+name,name,deadline,taskNotes,user.userId,user.username,team_id]
+        )).rows[0];
+        taskIds.push(task.id);
+        const media: ProductMedia[] = Array.isArray(p.media) && p.media.length ? p.media : p.image_url ? [{type:"image",url:p.image_url}] : [];
+        const seen = new Set<string>();
+        for (const item of media) {
+          if (!item || typeof item.url !== "string") continue;
+          const url = item.url;
+          let objectPath: string | null = null;
+          if (/^\/api\/storage\/objects\/uploads\/[a-f0-9-]{36}$/i.test(url)) objectPath = url.replace("/api/storage","");
+          else {
+            const match = url.match(/^\/api\/telegram-product-bot\/media\/([^/?#]+)$/);
+            if (match) objectPath = "/objects/telegram-product/" + decodeURIComponent(match[1]);
+            else if (/^https?:\/\//i.test(url) && !/^https?:\/\/(?:www\.)?(?:t\.me|telegram\.me)\//i.test(url)) objectPath = url;
+          }
+          if (!objectPath || seen.has(objectPath)) continue;
+          seen.add(objectPath);
+          const video = item.type === "video";
+          await client.query("INSERT INTO task_media(task_id,original_name,file_path,mime_type,is_primary) VALUES($1,$2,$3,$4,$5)",
+            [task.id,"product-hunting-"+p.id+"-"+seen.size+(video?".mp4":".jpg"),objectPath,video?"video/mp4":"image/jpeg",seen.size===1]);
+        }
+      }
+      await client.query("UPDATE product_hunting_task_batches SET task_ids=$3 WHERE user_id=$1 AND request_id=$2",[user.userId,request_id,taskIds]);
+      await client.query("COMMIT");
+      return res.status(201).json({count:taskIds.length,task_ids:taskIds});
+    } catch (error) {
+      await client.query("ROLLBACK").catch(()=>{});
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    console.error("product hunting bulk tasks error",error instanceof Error?error.name:"unknown");
+    return res.status(500).json({error:"تعذر تأكيد إنشاء المهام. أعد المحاولة من نفس النافذة لتجنب التكرار."});
   }
 });
 

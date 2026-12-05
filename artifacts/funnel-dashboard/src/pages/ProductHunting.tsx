@@ -1,4 +1,5 @@
 import ProductHuntingTaskModal from "@/components/ProductHuntingTaskModal";
+import BulkHuntingTaskModal from "@/components/BulkHuntingTaskModal";
 import DriveProductImport from "@/components/DriveProductImport";
 import { useAuth } from "@/contexts/AuthContext";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -90,6 +91,7 @@ function priceText(value: string | number | null | undefined, suffix: string) {
 export default function ProductHuntingPage() {
   const { user } = useAuth();
   const [taskProduct,setTaskProduct] = useState<ProductItem|null>(null);
+  const [bulkTaskProducts, setBulkTaskProducts] = useState<ProductItem[] | null>(null);
   const [items, setItems] = useState<ProductItem[]>([]);
   const [stats, setStats] = useState<Stats>({});
   const [loading, setLoading] = useState(true);
@@ -333,6 +335,7 @@ export default function ProductHuntingPage() {
       )}
 
       {driveOpen && <DriveProductImport onClose={()=>setDriveOpen(false)} onDone={load}/>}
+      {bulkTaskProducts && <BulkHuntingTaskModal products={bulkTaskProducts} onClose={()=>setBulkTaskProducts(null)} onDone={count=>{setBulkTaskProducts(null);setSelected(new Set());setMessage(`تم إنشاء ${count} مهمة للفريق بانتظار توزيع قائد الفريق`);}} />}
       {taskProduct && <ProductHuntingTaskModal product={taskProduct} onClose={()=>setTaskProduct(null)} onDone={msg=>{setTaskProduct(null);setMessage(msg);}} />}
 
       {viewer && viewerItem && (
@@ -472,6 +475,7 @@ export default function ProductHuntingPage() {
         <button type="button" disabled={bulkBusy||loading||!selectedVisible.length||!bulkStatus} onClick={()=>void bulkAction("status")} className="h-9 px-3 rounded-lg bg-primary text-primary-foreground text-sm disabled:opacity-40">تطبيق الحالة</button>
         <button type="button" disabled={bulkBusy||loading||!selectedVisible.length} onClick={()=>void bulkAction(archived?"restore":"archive")} className="h-9 px-3 rounded-lg border border-input text-sm inline-flex items-center gap-1 disabled:opacity-40">{archived?<ArchiveRestore className="h-4 w-4"/>:<Archive className="h-4 w-4"/>}{archived?"استرجاع المحدد":"أرشفة المحدد"}</button>
         <button type="button" disabled={bulkBusy||loading||!selectedVisible.length} onClick={()=>void bulkAction("delete")} className="h-9 px-3 rounded-lg border border-red-300 text-red-600 text-sm inline-flex items-center gap-1 disabled:opacity-40"><Trash2 className="h-4 w-4"/> حذف المحدد</button>
+        {user?.role === "admin" && !archived && <button type="button" disabled={bulkBusy||loading||!selectedVisible.length} onClick={()=>setBulkTaskProducts(items.filter(p=>selected.has(p.id)))} className="h-9 px-3 rounded-lg border border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-300 text-sm font-semibold inline-flex items-center gap-1 disabled:opacity-40"><CheckCircle2 className="h-4 w-4"/> إنشاء تاسكات للمحدد ({selectedVisible.length})</button>}
         {bulkBusy&&<RefreshCw className="h-4 w-4 animate-spin"/>}
       </section>}
       <section className="flex flex-col lg:flex-row gap-3 mb-5">
