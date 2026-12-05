@@ -9,6 +9,7 @@ interface ProductMedia {
   type: "image" | "video";
   url: string;
   thumbnail_url?: string | null;
+  mime_type?: string;
 }
 
 interface ProductItem {
@@ -111,6 +112,11 @@ export default function ProductHuntingPage() {
   const [editing, setEditing] = useState<ProductItem | null>(null);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState(false);
+  const [pendingMedia, setPendingMedia] = useState<File[]>([]);
+  const [editMediaError, setEditMediaError] = useState("");
+  const [uploadProgress, setUploadProgress] = useState("");
+  const uploadedMedia = useRef(new Map<File, ProductMedia>());
+  const saveInFlight = useRef(false);
   const [viewer, setViewer] = useState<{ media: ProductMedia[]; index: number } | null>(null);
 
   const loadSequence = useRef(0);
@@ -265,6 +271,10 @@ export default function ProductHuntingPage() {
 
   const openEdit = useCallback((item: ProductItem) => {
     setEditing(item);
+    setPendingMedia([]);
+    setEditMediaError("");
+    setUploadProgress("");
+    uploadedMedia.current.clear();
     setEditForm({
       title: item.title ?? "",
       description: item.description ?? "",
@@ -279,15 +289,35 @@ export default function ProductHuntingPage() {
   }, []);
 
   const closeEdit = useCallback(() => {
-    if (saving) return;
+    if (saving || saveInFlight.current) return;
+    setPendingMedia([]);
+    uploadedMedia.current.clear();
     setEditing(null);
     setEditForm(null);
   }, [saving]);
 
   const saveEdit = useCallback(async () => {
-    if (!editing || !editForm) return;
+    if (!editing || !editForm || saveInFlight.current) return;
+    saveInFlight.current = true;
     setSaving(true);
+    setEditMediaError("");
     try {
+      const newMedia: ProductMedia[] = [];
+      for (const [i, file] of pendingMedia.entries()) {
+        setUploadProgress(`رفع الملف ${i+1} من ${pendingMedia.length}: ${file.name}`);
+        let media = uploadedMedia.current.get(file);
+        if (!media) {
+          const init = await fetch("/api/storage/uploads/request-url", { method:"POST", credentials:"include", headers:{"Content-Type":"application/json"}, body:JSON.stringify({name:file.name,size:file.size,contentType:file.type}) });
+          const data = await init.json();
+          if (!init.ok || typeof data.uploadURL !== "string" || !/^\\/objects\\/uploads\\/[a-f0-9-]{36}$/i.test(data.objectPath)) throw new Error(`تعذر تجهيز رفع ${file.name}`);
+          const up = await fetch(data.uploadURL, {method:"PUT",credentials:"same-origin",headers:{"Content-Type":file.type},body:file});
+          if (!up.ok) throw new Error(`تعذر رفع ${file.name}`);
+          media = {type:file.type.startsWith("video/")?"video":"image",url:"/api/storage"+data.objectPath,mime_type:file.type};
+          uploadedMedia.current.set(file,media);
+        }
+        newMedia.push(media);
+      }
+      setUploadProgress("جاري حفظ التفاصيل والمرفقات...");
       const toNumberOrNull = (value: string) => {
         const trimmed = value.trim();
         if (!trimmed) return null;
@@ -297,7 +327,8 @@ export default function ProductHuntingPage() {
       await patchItem(editing.id, {
         title: editForm.title,
         description: editForm.description,
-        image_url: editForm.image_url,
+        image_url: editForm.image_url || newMedia.find(m=>m.type==="image")?.url || "",
+        ...(newMedia.length ? {append_media:newMedia} : {}),
         category: editForm.category,
         notes: editForm.notes,
         supplier_url: editForm.supplier_url,
@@ -305,15 +336,19 @@ export default function ProductHuntingPage() {
         cost_price: toNumberOrNull(editForm.cost_price),
         cost_currency: editForm.cost_currency || "CNY",
       });
-      setMessage("تم حفظ تفاصيل المنتج");
+      setMessage(newMedia.length ? `تم حفظ التفاصيل وإضافة ${newMedia.length} ملف` : "تم حفظ تفاصيل المنتج");
+      setPendingMedia([]);
+      uploadedMedia.current.clear();
       setEditing(null);
       setEditForm(null);
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : "تعذر حفظ التفاصيل");
+      setEditMediaError(e instanceof Error ? e.message : "تعذر حفظ التفاصيل");
     } finally {
+      setUploadProgress("");
+      saveInFlight.current = false;
       setSaving(false);
     }
-  }, [editing, editForm, patchItem]);
+  }, [editing, editForm, pendingMedia, patchItem]);
 
   const statCards = useMemo(() => [
     { label: "كل المنتجات", value: stats.total ?? 0, Icon: PackageSearch },
@@ -369,7 +404,7 @@ export default function ProductHuntingPage() {
               <button onClick={closeEdit} className="h-9 w-9 rounded-lg hover:bg-muted inline-flex items-center justify-center"><X className="h-5 w-5" /></button>
             </div>
 
-            <div className="p-5 grid gap-4">
+            <fieldset disabled={saving} className="p-5 grid gap-4">
               <label className="grid gap-1.5">
                 <span className="text-sm font-medium">اسم المنتج</span>
                 <input value={editForm.title} onChange={e => setEditForm({ ...editForm, title: e.target.value })} className="h-10 rounded-xl border border-input bg-background px-3 text-sm" placeholder="مثال: منظم توابل مغناطيسي" />
@@ -412,6 +447,38 @@ export default function ProductHuntingPage() {
                 <input value={editForm.image_url} onChange={e => setEditForm({ ...editForm, image_url: e.target.value })} className="h-10 rounded-xl border border-input bg-background px-3 text-sm" placeholder="https://..." dir="ltr" />
               </label>
 
+              <section className="rounded-xl border border-border p-3 grid gap-3">
+                <div className="flex items-center gap-2 font-semibold text-sm"><Images className="h-4 w-4"/> صور وفيديوهات المنتج</div>
+                <p className="text-xs text-muted-foreground">الملفات المحفوظة تظهر في المنتج وتُرفق تلقائياً عند تحويله لتاسك فردي أو جماعي. الملفات الجديدة تُرفع عند حفظ التفاصيل.</p>
+                <div className="flex flex-wrap gap-2">
+                  {(editing.media?.length ? editing.media : editing.image_url ? [{type:"image" as const,url:editing.image_url}] : []).map((m,i)=>
+                    <div key={m.url+"-"+i} className="relative h-20 w-24 rounded-lg overflow-hidden border border-border bg-muted">
+                      {m.type==="video" ? <video src={m.url} controls preload="metadata" className="w-full h-full object-contain"/> : <img src={m.url} alt="صورة محفوظة" className="w-full h-full object-contain"/>}
+                    </div>
+                  )}
+                </div>
+                <label className="cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-primary/50 bg-primary/5 p-3 text-sm font-medium">
+                  <Plus className="h-4 w-4"/> إضافة صور أو فيديوهات من الجهاز
+                  <input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,video/mp4" className="sr-only" onChange={e=>{
+                    const files=Array.from(e.target.files||[]);
+                    e.target.value="";
+                    const allowed=["image/jpeg","image/png","image/webp","image/gif","video/mp4"];
+                    if(files.some(f=>!allowed.includes(f.type)||f.size<=0||f.size>50*1024*1024)){setEditMediaError("اختر صور JPG / PNG / WEBP / GIF أو فيديو MP4، بحد أقصى 50 ميجابايت لكل ملف.");return;}
+                    if(pendingMedia.length+files.length>20){setEditMediaError("يمكن إضافة 20 ملفاً في كل عملية حفظ.");return;}
+                    setEditMediaError("");
+                    setPendingMedia(prev=>[...prev,...files]);
+                  }}/>
+                </label>
+                {pendingMedia.map((file,i)=><div key={i} className="flex items-center gap-2 border border-border rounded-lg px-2 py-2 text-xs">
+                  {file.type.startsWith("video/")?<Video className="h-4 w-4 shrink-0"/>:<Images className="h-4 w-4 shrink-0"/>}
+                  <span className="flex-1 truncate" dir="auto">{file.name}</span>
+                  <span className="text-muted-foreground">{(file.size/1024/1024).toFixed(1)} MB</span>
+                  <button type="button" aria-label="إزالة الملف قبل الحفظ" onClick={()=>setPendingMedia(prev=>prev.filter((_,j)=>i!==j))}><X className="h-4 w-4"/></button>
+                </div>)}
+                {editMediaError && <p role="alert" className="text-xs text-red-600">{editMediaError}</p>}
+                <p className="text-xs text-muted-foreground">حتى 20 ملفاً لكل حفظ، 50 ميجابايت للملف الواحد.</p>
+              </section>
+
               <label className="grid gap-1.5">
                 <span className="text-sm font-medium">تفاصيل المنتج</span>
                 <textarea value={editForm.description} onChange={e => setEditForm({ ...editForm, description: e.target.value })} className="min-h-28 rounded-xl border border-input bg-background px-3 py-2.5 text-sm resize-y" placeholder="وظيفة المنتج، المقاسات، المميزات، ما يميزه..." />
@@ -421,9 +488,10 @@ export default function ProductHuntingPage() {
                 <span className="text-sm font-medium">ملاحظات الفريق</span>
                 <textarea value={editForm.notes} onChange={e => setEditForm({ ...editForm, notes: e.target.value })} className="min-h-24 rounded-xl border border-input bg-background px-3 py-2.5 text-sm resize-y" placeholder="ملاحظات الاستيراد، MOQ، مورد أفضل، فكرة إعلان..." />
               </label>
-            </div>
+            </fieldset>
 
             <div className="sticky bottom-0 bg-background border-t border-border p-4 flex items-center gap-2 justify-end">
+              {uploadProgress && <span role="status" className="text-xs text-muted-foreground flex-1">{uploadProgress}</span>}
               <button onClick={closeEdit} disabled={saving} className="h-10 px-4 rounded-xl border border-input text-sm font-medium disabled:opacity-50">إلغاء</button>
               <button onClick={saveEdit} disabled={saving} className="h-10 px-5 rounded-xl bg-primary text-primary-foreground text-sm font-semibold inline-flex items-center gap-2 disabled:opacity-50">
                 {saving ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} حفظ التفاصيل
