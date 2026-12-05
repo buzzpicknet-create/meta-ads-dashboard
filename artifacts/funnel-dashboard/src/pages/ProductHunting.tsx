@@ -309,7 +309,7 @@ export default function ProductHuntingPage() {
         if (!media) {
           const init = await fetch("/api/storage/uploads/request-url", { method:"POST", credentials:"include", headers:{"Content-Type":"application/json"}, body:JSON.stringify({name:file.name,size:file.size,contentType:file.type}) });
           const data = await init.json();
-          if (!init.ok || typeof data.uploadURL !== "string" || !/^\\/objects\\/uploads\\/[a-f0-9-]{36}$/i.test(data.objectPath)) throw new Error(`تعذر تجهيز رفع ${file.name}`);
+          if (!init.ok || typeof data.uploadURL !== "string" || typeof data.objectPath !== "string" || !/^\/objects\/uploads\/[a-f0-9-]{36}$/i.test(data.objectPath)) throw new Error(`تعذر تجهيز رفع ${file.name}`);
           const up = await fetch(data.uploadURL, {method:"PUT",credentials:"same-origin",headers:{"Content-Type":file.type},body:file});
           if (!up.ok) throw new Error(`تعذر رفع ${file.name}`);
           media = {type:file.type.startsWith("video/")?"video":"image",url:"/api/storage"+data.objectPath,mime_type:file.type};
