@@ -38,7 +38,7 @@ async function detectContentType(filePath: string): Promise<string> {
   const file = await fs.open(filePath, "r");
 
   try {
-    const buffer = Buffer.alloc(32);
+    const buffer = Buffer.alloc(256);
     const result = await file.read(buffer, 0, buffer.length, 0);
     const data = buffer.subarray(0, result.bytesRead);
 
@@ -79,6 +79,15 @@ async function detectContentType(filePath: string): Promise<string> {
       data.length >= 12 &&
       data.subarray(4, 8).toString("ascii") === "ftyp"
     ) {
+      // AVIF is an ISO BMFF image, not an MP4 video. Check major and compatible brands.
+      const major = data.subarray(8, 12).toString("ascii");
+      if (major === "avif" || major === "avis") return "image/avif";
+      const boxSize = data.readUInt32BE(0);
+      const end = Math.min(data.length, boxSize || data.length);
+      for (let offset = 16; offset + 4 <= end; offset += 4) {
+        const brand = data.subarray(offset, offset + 4).toString("ascii");
+        if (brand === "avif" || brand === "avis") return "image/avif";
+      }
       return "video/mp4";
     }
 
