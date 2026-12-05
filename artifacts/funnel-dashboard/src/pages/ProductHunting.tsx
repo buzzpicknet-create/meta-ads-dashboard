@@ -1,7 +1,7 @@
 import ProductHuntingTaskModal from "@/components/ProductHuntingTaskModal";
 import DriveProductImport from "@/components/DriveProductImport";
 import { useAuth } from "@/contexts/AuthContext";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Search, Plus, Star, ExternalLink, RefreshCw, PackageSearch, Heart, Clock3, CheckCircle2, FlaskConical, Trash2, Pencil, X, Save, Tag, Banknote, Link2, Images, Video, ChevronLeft, ChevronRight, Archive, ArchiveRestore, CheckSquare } from "lucide-react";
 
 interface ProductMedia {
@@ -111,7 +111,9 @@ export default function ProductHuntingPage() {
   const [saving, setSaving] = useState(false);
   const [viewer, setViewer] = useState<{ media: ProductMedia[]; index: number } | null>(null);
 
+  const loadSequence = useRef(0);
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -122,12 +124,16 @@ export default function ProductHuntingPage() {
       const r = await fetch(`/api/product-hunting?${params.toString()}`, { credentials: "include" });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || "تعذر تحميل المنتجات");
+      if (sequence !== loadSequence.current) return;
       setItems(data.items || []);
       setStats(data.stats || {});
     } catch (e) {
+      if (sequence !== loadSequence.current) return;
+      setItems([]);
+      setSelected(new Set());
       setMessage(e instanceof Error ? e.message : "تعذر تحميل المنتجات");
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
   }, [queryText, status, favoriteOnly, archived]);
 
@@ -148,6 +154,7 @@ export default function ProductHuntingPage() {
       if(!r.ok)throw new Error(data.error||"تعذر تنفيذ الإجراء");
       const affected=new Set<number>(data.ids??[]);
       if(action==="archive"||action==="restore"||action==="delete")setItems(prev=>prev.filter(p=>!affected.has(p.id)));
+      if(action==="status")setItems(prev=>prev.map(p=>affected.has(p.id)?{...p,status:bulkStatus}:p));
       setSelected(prev=>new Set([...prev].filter(id=>!affected.has(id))));
       setBulkStatus("");
       await load();
@@ -470,16 +477,16 @@ export default function ProductHuntingPage() {
       <section className="flex flex-col lg:flex-row gap-3 mb-5">
         <div className="relative flex-1">
           <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input value={queryText} onChange={e => setQueryText(e.target.value)} placeholder="ابحث بالاسم، القناة، التصنيف أو الرابط..." className="w-full h-10 rounded-xl border border-input bg-background pr-10 pl-3 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
+          <input disabled={bulkBusy} value={queryText} onChange={e => setQueryText(e.target.value)} placeholder="ابحث بالاسم، القناة، التصنيف أو الرابط..." className="w-full h-10 rounded-xl border border-input bg-background pr-10 pl-3 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
         </div>
-        <select value={status} onChange={e => setStatus(e.target.value)} className="h-10 rounded-xl border border-input bg-background px-3 text-sm">
+        <select disabled={bulkBusy} value={status} onChange={e => setStatus(e.target.value)} className="h-10 rounded-xl border border-input bg-background px-3 text-sm">
           <option value="">كل الحالات</option>
           {Object.entries(statusMeta).map(([key, meta]) => <option key={key} value={key}>{meta.label}</option>)}
         </select>
-        <button onClick={() => setFavoriteOnly(v => !v)} className={`h-10 rounded-xl border px-3 text-sm inline-flex items-center gap-2 justify-center ${favoriteOnly ? "bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/30 dark:text-amber-300" : "border-input bg-background"}`}>
+        <button disabled={bulkBusy} onClick={() => setFavoriteOnly(v => !v)} className={`h-10 rounded-xl border px-3 text-sm inline-flex items-center gap-2 justify-center ${favoriteOnly ? "bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/30 dark:text-amber-300" : "border-input bg-background"}`}>
           <Star className={`h-4 w-4 ${favoriteOnly ? "fill-current" : ""}`} /> المفضلة فقط
         </button>
-        <button onClick={load} className="h-10 w-10 rounded-xl border border-input bg-background inline-flex items-center justify-center" title="تحديث"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></button>
+        <button disabled={bulkBusy} onClick={load} className="h-10 w-10 rounded-xl border border-input bg-background inline-flex items-center justify-center" title="تحديث"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></button>
       </section>
 
       {loading ? (
@@ -562,7 +569,7 @@ export default function ProductHuntingPage() {
                   {item.notes && <div className="rounded-xl bg-muted/60 px-3 py-2 text-xs leading-relaxed line-clamp-2"><span className="font-semibold">ملاحظات:</span> {item.notes}</div>}
 
                   <div className="mt-auto flex flex-col gap-3">
-                    <select value={item.status} onChange={e => safePatch(item.id, { status: e.target.value })} className="w-full h-9 rounded-lg border border-input bg-background px-2 text-sm">
+                    <select disabled={bulkBusy} value={item.status} onChange={e => safePatch(item.id, { status: e.target.value })} className="w-full h-9 rounded-lg border border-input bg-background px-2 text-sm">
                       {Object.entries(statusMeta).map(([key, meta]) => <option key={key} value={key}>{meta.label}</option>)}
                     </select>
 
@@ -573,7 +580,7 @@ export default function ProductHuntingPage() {
                       {item.source_type === "telegram" && <button onClick={() => refreshMedia(item.id)} disabled={refreshingId === item.id} className="h-9 px-3 rounded-lg border border-input inline-flex items-center justify-center hover:bg-muted disabled:opacity-50" title="إعادة جلب الصور والفيديوهات من Telegram"><RefreshCw className={`h-4 w-4 ${refreshingId === item.id ? "animate-spin" : ""}`} /></button>}
                       <a href={item.source_url} target="_blank" rel="noreferrer" className="h-9 px-3 rounded-lg border border-input inline-flex items-center justify-center gap-1.5 text-sm font-medium hover:bg-muted transition-colors" title="فتح المصدر"><ExternalLink className="h-4 w-4" /></a>
                       {item.supplier_url && <a href={item.supplier_url} target="_blank" rel="noreferrer" className="h-9 px-3 rounded-lg border border-input inline-flex items-center justify-center gap-1.5 text-sm font-medium hover:bg-muted transition-colors" title="فتح المورد"><Link2 className="h-4 w-4" /></a>}
-                      <button onClick={() => removeItem(item.id)} className="h-9 w-9 rounded-lg border border-red-200 text-red-500 inline-flex items-center justify-center hover:bg-red-50 dark:hover:bg-red-950/20" title="حذف"><Trash2 className="h-4 w-4" /></button>
+                      <button disabled={bulkBusy} onClick={() => removeItem(item.id)} className="h-9 w-9 rounded-lg border border-red-200 text-red-500 inline-flex items-center justify-center hover:bg-red-50 dark:hover:bg-red-950/20" title="حذف"><Trash2 className="h-4 w-4" /></button>
                     </div>
                   </div>
                 </div>
