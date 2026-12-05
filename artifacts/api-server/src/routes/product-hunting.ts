@@ -912,7 +912,7 @@ router.patch("/product-hunting/:id", async (req: Request, res: Response) => {
           params.push(req.body.image_url.trim() || null);
           candidate = "$" + params.length + "::text";
         }
-        updates.push("image_url = CASE WHEN NULLIF("+candidate+",'') IS NOT NULL AND NOT ("+candidate+"=ANY("+removed+")) THEN "+candidate+" ELSE (SELECT m.value->>'url' FROM jsonb_array_elements("+nextMedia+") WITH ORDINALITY m(value,ord) WHERE m.value->>'type'='image' ORDER BY m.ord LIMIT 1) END");
+        updates.push("image_url = CASE WHEN NULLIF("+candidate+",'') IS NOT NULL AND NOT ("+candidate+"=ANY("+removed+")) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(COALESCE(media,\'[]\'::jsonb)) old_media(value) WHERE old_media.value->>\'url\'=ANY("+removed+") AND old_media.value->>\'thumbnail_url\'="+candidate+") THEN "+candidate+" ELSE (SELECT m.value->>'url' FROM jsonb_array_elements("+nextMedia+") WITH ORDINALITY m(value,ord) WHERE m.value->>'type'='image' ORDER BY m.ord LIMIT 1) END");
       }
     }
     if (typeof req.body?.category === "string") add("category", req.body.category.trim() || null);
