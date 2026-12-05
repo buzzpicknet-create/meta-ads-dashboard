@@ -1,8 +1,8 @@
 import ProductHuntingTaskModal from "@/components/ProductHuntingTaskModal";
 import DriveProductImport from "@/components/DriveProductImport";
 import { useAuth } from "@/contexts/AuthContext";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Search, Plus, Star, ExternalLink, RefreshCw, PackageSearch, Heart, Clock3, CheckCircle2, FlaskConical, Trash2, Pencil, X, Save, Tag, Banknote, Link2, Images, Video, ChevronLeft, ChevronRight } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Search, Plus, Star, ExternalLink, RefreshCw, PackageSearch, Heart, Clock3, CheckCircle2, FlaskConical, Trash2, Pencil, X, Save, Tag, Banknote, Link2, Images, Video, ChevronLeft, ChevronRight, Archive, ArchiveRestore, CheckSquare } from "lucide-react";
 
 interface ProductMedia {
   type: "image" | "video";
@@ -31,10 +31,12 @@ interface ProductItem {
   added_by_name: string | null;
   created_at: string;
   updated_at: string;
+  archived_at?: string | null;
 }
 
 interface Stats {
   total?: number;
+  archived?: number;
   favorites?: number;
   new?: number;
   reviewing?: number;
@@ -98,32 +100,67 @@ export default function ProductHuntingPage() {
   const [queryText, setQueryText] = useState("");
   const [status, setStatus] = useState("");
   const [favoriteOnly, setFavoriteOnly] = useState(false);
+  const [archived, setArchived] = useState(false);
+  const [selectMode, setSelectMode] = useState(false);
+  const [selected, setSelected] = useState<Set<number>>(new Set());
+  const [bulkStatus, setBulkStatus] = useState("");
+  const [bulkBusy, setBulkBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [editing, setEditing] = useState<ProductItem | null>(null);
   const [editForm, setEditForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState(false);
   const [viewer, setViewer] = useState<{ media: ProductMedia[]; index: number } | null>(null);
 
+  const loadSequence = useRef(0);
   const load = useCallback(async () => {
+    const sequence = ++loadSequence.current;
     setLoading(true);
     try {
       const params = new URLSearchParams();
       if (queryText.trim()) params.set("q", queryText.trim());
       if (status) params.set("status", status);
       if (favoriteOnly) params.set("favorite", "true");
+      if (archived) params.set("archived", "true");
       const r = await fetch(`/api/product-hunting?${params.toString()}`, { credentials: "include" });
       const data = await r.json();
       if (!r.ok) throw new Error(data.error || "تعذر تحميل المنتجات");
+      if (sequence !== loadSequence.current) return;
       setItems(data.items || []);
       setStats(data.stats || {});
     } catch (e) {
+      if (sequence !== loadSequence.current) return;
+      setItems([]);
+      setSelected(new Set());
       setMessage(e instanceof Error ? e.message : "تعذر تحميل المنتجات");
     } finally {
-      setLoading(false);
+      if (sequence === loadSequence.current) setLoading(false);
     }
-  }, [queryText, status, favoriteOnly]);
+  }, [queryText, status, favoriteOnly, archived]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { setSelected(new Set()); setBulkStatus(""); }, [queryText, status, favoriteOnly, archived]);
+  const selectedVisible = items.filter(item => selected.has(item.id)).map(item=>item.id);
+  const allSelected = items.length>0 && selectedVisible.length===items.length;
+  const toggleSelected = (id:number) => setSelected(prev=>{const next=new Set(prev);if(next.has(id))next.delete(id);else next.add(id);return next;});
+  async function bulkAction(action:"status"|"archive"|"restore"|"delete", ids=selectedVisible) {
+    if(bulkBusy||loading||!ids.length)return;
+    const count=ids.length;
+    if(action==="status"&&!bulkStatus)return;
+    if(action==="delete"&&!window.confirm(`حذف ${count} منتج نهائياً من صيد المنتجات؟ لا يمكن التراجع. التاسكات القديمة لن تُحذف.`))return;
+    setBulkBusy(true);
+    try {
+      const r=await fetch("/api/product-hunting/bulk",{method:"POST",credentials:"include",headers:{"Content-Type":"application/json"},body:JSON.stringify({ids,action,status:bulkStatus,confirm_delete:action==="delete"})});
+      const data=await r.json().catch(()=>({}));
+      if(!r.ok)throw new Error(data.error||"تعذر تنفيذ الإجراء");
+      const affected=new Set<number>(data.ids??[]);
+      if(action==="archive"||action==="restore"||action==="delete")setItems(prev=>prev.filter(p=>!affected.has(p.id)));
+      if(action==="status")setItems(prev=>prev.map(p=>affected.has(p.id)?{...p,status:bulkStatus}:p));
+      setSelected(prev=>new Set([...prev].filter(id=>!affected.has(id))));
+      setBulkStatus("");
+      await load();
+      setMessage(`تم ${action==="status"?"تغيير حالة":action==="archive"?"أرشفة":action==="restore"?"استرجاع":"حذف"} ${data.count??0} منتج`);
+    }catch(e){setMessage(e instanceof Error?e.message:"تعذر تنفيذ الإجراء");}finally{setBulkBusy(false);}
+  }
 
   useEffect(() => {
     if (!message) return;
@@ -423,19 +460,33 @@ export default function ProductHuntingPage() {
         ))}
       </section>
 
+      <section className="flex items-center flex-wrap gap-2 mb-3">
+        <button type="button" disabled={bulkBusy} onClick={()=>{setArchived(false);setSelected(new Set());}} className={`px-4 py-2 rounded-xl border text-sm font-medium ${!archived?"bg-primary text-primary-foreground border-primary":"bg-card border-border"}`}>المنتجات النشطة</button>
+        <button type="button" disabled={bulkBusy} onClick={()=>{setArchived(true);setSelected(new Set());}} className={`px-4 py-2 rounded-xl border text-sm font-medium inline-flex items-center gap-2 ${archived?"bg-primary text-primary-foreground border-primary":"bg-card border-border"}`}><Archive className="h-4 w-4"/> الأرشيف ({stats.archived??0})</button>
+        <button type="button" disabled={bulkBusy} onClick={()=>{setSelectMode(v=>!v);setSelected(new Set());setBulkStatus("");}} className={`mr-auto px-4 py-2 rounded-xl border text-sm font-medium inline-flex items-center gap-2 ${selectMode?"bg-primary text-primary-foreground border-primary":"bg-card border-border"}`}><CheckSquare className="h-4 w-4"/>{selectMode?"إلغاء التحديد الجماعي":"تحديد جماعي"}</button>
+      </section>
+      {selectMode && <section className="sticky top-2 z-20 mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-border bg-card p-3 shadow-sm">
+        <label className="inline-flex items-center gap-2 text-sm font-medium"><input type="checkbox" checked={allSelected} disabled={bulkBusy||loading||!items.length} onChange={e=>setSelected(e.target.checked?new Set(items.map(p=>p.id)):new Set())} className="h-4 w-4 accent-primary"/> تحديد كل المعروض ({items.length})</label>
+        <span className="text-sm text-muted-foreground">{selectedVisible.length} محدد</span>
+        <select aria-label="الحالة الجديدة" value={bulkStatus} disabled={bulkBusy||!selectedVisible.length} onChange={e=>setBulkStatus(e.target.value)} className="h-9 rounded-lg border border-input bg-background px-2 text-sm"><option value="">اختر الحالة الجديدة</option>{Object.entries(statusMeta).map(([key,meta])=><option key={key} value={key}>{meta.label}</option>)}</select>
+        <button type="button" disabled={bulkBusy||loading||!selectedVisible.length||!bulkStatus} onClick={()=>void bulkAction("status")} className="h-9 px-3 rounded-lg bg-primary text-primary-foreground text-sm disabled:opacity-40">تطبيق الحالة</button>
+        <button type="button" disabled={bulkBusy||loading||!selectedVisible.length} onClick={()=>void bulkAction(archived?"restore":"archive")} className="h-9 px-3 rounded-lg border border-input text-sm inline-flex items-center gap-1 disabled:opacity-40">{archived?<ArchiveRestore className="h-4 w-4"/>:<Archive className="h-4 w-4"/>}{archived?"استرجاع المحدد":"أرشفة المحدد"}</button>
+        <button type="button" disabled={bulkBusy||loading||!selectedVisible.length} onClick={()=>void bulkAction("delete")} className="h-9 px-3 rounded-lg border border-red-300 text-red-600 text-sm inline-flex items-center gap-1 disabled:opacity-40"><Trash2 className="h-4 w-4"/> حذف المحدد</button>
+        {bulkBusy&&<RefreshCw className="h-4 w-4 animate-spin"/>}
+      </section>}
       <section className="flex flex-col lg:flex-row gap-3 mb-5">
         <div className="relative flex-1">
           <Search className="absolute right-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-          <input value={queryText} onChange={e => setQueryText(e.target.value)} placeholder="ابحث بالاسم، القناة، التصنيف أو الرابط..." className="w-full h-10 rounded-xl border border-input bg-background pr-10 pl-3 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
+          <input disabled={bulkBusy} value={queryText} onChange={e => setQueryText(e.target.value)} placeholder="ابحث بالاسم، القناة، التصنيف أو الرابط..." className="w-full h-10 rounded-xl border border-input bg-background pr-10 pl-3 text-sm outline-none focus:ring-2 focus:ring-primary/30" />
         </div>
-        <select value={status} onChange={e => setStatus(e.target.value)} className="h-10 rounded-xl border border-input bg-background px-3 text-sm">
+        <select disabled={bulkBusy} value={status} onChange={e => setStatus(e.target.value)} className="h-10 rounded-xl border border-input bg-background px-3 text-sm">
           <option value="">كل الحالات</option>
           {Object.entries(statusMeta).map(([key, meta]) => <option key={key} value={key}>{meta.label}</option>)}
         </select>
-        <button onClick={() => setFavoriteOnly(v => !v)} className={`h-10 rounded-xl border px-3 text-sm inline-flex items-center gap-2 justify-center ${favoriteOnly ? "bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/30 dark:text-amber-300" : "border-input bg-background"}`}>
+        <button disabled={bulkBusy} onClick={() => setFavoriteOnly(v => !v)} className={`h-10 rounded-xl border px-3 text-sm inline-flex items-center gap-2 justify-center ${favoriteOnly ? "bg-amber-50 text-amber-700 border-amber-300 dark:bg-amber-950/30 dark:text-amber-300" : "border-input bg-background"}`}>
           <Star className={`h-4 w-4 ${favoriteOnly ? "fill-current" : ""}`} /> المفضلة فقط
         </button>
-        <button onClick={load} className="h-10 w-10 rounded-xl border border-input bg-background inline-flex items-center justify-center" title="تحديث"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></button>
+        <button disabled={bulkBusy} onClick={load} className="h-10 w-10 rounded-xl border border-input bg-background inline-flex items-center justify-center" title="تحديث"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></button>
       </section>
 
       {loading ? (
@@ -460,10 +511,11 @@ export default function ProductHuntingPage() {
             const cover = item.image_url || media.find(m => m.type === "image")?.url || media[0]?.thumbnail_url || null;
             const coverIndex = Math.max(0, media.findIndex(m => m.url === cover || m.thumbnail_url === cover));
             return (
-              <article key={item.id} className="rounded-2xl border border-border bg-card overflow-hidden shadow-sm flex flex-col min-h-[440px]">
+              <article key={item.id} className={`rounded-2xl border bg-card overflow-hidden shadow-sm flex flex-col min-h-[440px] ${selectMode&&selected.has(item.id)?"border-primary ring-2 ring-primary":"border-border"}`}>
                 <div className="relative aspect-[4/3] bg-muted overflow-hidden">
+                  {selectMode && <label className="absolute bottom-3 left-3 z-10 flex items-center gap-2 rounded-lg bg-background/95 px-2 py-2 shadow cursor-pointer text-xs"><input type="checkbox" aria-label={`تحديد ${item.title||item.id}`} checked={selected.has(item.id)} disabled={bulkBusy||loading} onChange={()=>toggleSelected(item.id)} className="h-5 w-5 accent-primary"/> تحديد</label>}
                   {cover ? (
-                    <button onClick={() => media.length > 0 && setViewer({ media, index: coverIndex })} className="block w-full h-full cursor-zoom-in" title="عرض الوسائط داخل الداشبورد">
+                    <button onClick={() => selectMode ? (!bulkBusy&&!loading&&toggleSelected(item.id)) : (media.length > 0 && setViewer({ media, index: coverIndex }))} className="block w-full h-full cursor-zoom-in" title="عرض الوسائط داخل الداشبورد">
                       <img src={cover} alt={item.title || "product"} className="w-full h-full object-cover" loading="lazy" />
                     </button>
                   ) : (
@@ -517,17 +569,18 @@ export default function ProductHuntingPage() {
                   {item.notes && <div className="rounded-xl bg-muted/60 px-3 py-2 text-xs leading-relaxed line-clamp-2"><span className="font-semibold">ملاحظات:</span> {item.notes}</div>}
 
                   <div className="mt-auto flex flex-col gap-3">
-                    <select value={item.status} onChange={e => safePatch(item.id, { status: e.target.value })} className="w-full h-9 rounded-lg border border-input bg-background px-2 text-sm">
+                    <select disabled={bulkBusy} value={item.status} onChange={e => safePatch(item.id, { status: e.target.value })} className="w-full h-9 rounded-lg border border-input bg-background px-2 text-sm">
                       {Object.entries(statusMeta).map(([key, meta]) => <option key={key} value={key}>{meta.label}</option>)}
                     </select>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button type="button" disabled={bulkBusy||loading} onClick={()=>void bulkAction(archived?"restore":"archive",[item.id])} className="h-9 px-2 rounded-lg border border-input text-xs inline-flex items-center gap-1 disabled:opacity-40" title={archived?"استرجاع":"أرشفة"}>{archived?<ArchiveRestore className="h-4 w-4"/>:<Archive className="h-4 w-4"/>}</button>
                       {user?.role === "admin" && <button onClick={()=>setTaskProduct(item)} className="h-9 px-3 rounded-lg border border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-300 inline-flex items-center gap-1.5 text-xs font-semibold hover:bg-blue-500/20"><CheckCircle2 className="h-4 w-4" /> تحويل لمهمة</button>}
                       <button onClick={() => openEdit(item)} className="flex-1 h-9 rounded-lg bg-primary text-primary-foreground inline-flex items-center justify-center gap-2 text-sm font-medium"><Pencil className="h-4 w-4" /> تعديل التفاصيل</button>
                       {item.source_type === "telegram" && <button onClick={() => refreshMedia(item.id)} disabled={refreshingId === item.id} className="h-9 px-3 rounded-lg border border-input inline-flex items-center justify-center hover:bg-muted disabled:opacity-50" title="إعادة جلب الصور والفيديوهات من Telegram"><RefreshCw className={`h-4 w-4 ${refreshingId === item.id ? "animate-spin" : ""}`} /></button>}
                       <a href={item.source_url} target="_blank" rel="noreferrer" className="h-9 px-3 rounded-lg border border-input inline-flex items-center justify-center gap-1.5 text-sm font-medium hover:bg-muted transition-colors" title="فتح المصدر"><ExternalLink className="h-4 w-4" /></a>
                       {item.supplier_url && <a href={item.supplier_url} target="_blank" rel="noreferrer" className="h-9 px-3 rounded-lg border border-input inline-flex items-center justify-center gap-1.5 text-sm font-medium hover:bg-muted transition-colors" title="فتح المورد"><Link2 className="h-4 w-4" /></a>}
-                      <button onClick={() => removeItem(item.id)} className="h-9 w-9 rounded-lg border border-red-200 text-red-500 inline-flex items-center justify-center hover:bg-red-50 dark:hover:bg-red-950/20" title="حذف"><Trash2 className="h-4 w-4" /></button>
+                      <button disabled={bulkBusy} onClick={() => removeItem(item.id)} className="h-9 w-9 rounded-lg border border-red-200 text-red-500 inline-flex items-center justify-center hover:bg-red-50 dark:hover:bg-red-950/20" title="حذف"><Trash2 className="h-4 w-4" /></button>
                     </div>
                   </div>
                 </div>
