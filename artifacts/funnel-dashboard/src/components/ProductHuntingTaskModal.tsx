@@ -5,6 +5,7 @@ interface HuntingMedia {
   type: "image" | "video";
   url: string;
   thumbnail_url?: string | null;
+  mime_type?: string;
 }
 
 export interface HuntingTaskProduct {
@@ -17,6 +18,7 @@ export interface HuntingTaskProduct {
   cost_price: string | number | null;
   cost_currency: string | null;
   media?: HuntingMedia[] | null;
+  image_url?: string | null;
 }
 
 interface Assignee {
@@ -122,13 +124,14 @@ export default function ProductHuntingTaskModal({ product, onClose, onDone }: Pr
   ];
 
   async function attachProductMedia(taskId: number) {
-    const media = Array.isArray(product.media) ? product.media : [];
+    const media: HuntingMedia[] = Array.isArray(product.media) && product.media.length ? product.media : product.image_url ? [{type:"image",url:product.image_url}] : [];
     for (let i = 0; i < media.length; i++) {
       const item = media[i];
       const objectPath = mediaObjectPath(item.url);
       if (!objectPath) continue;
-      const mimeType = item.type === "video" ? "video/mp4" : "image/jpeg";
-      const originalName = `product-hunting-${product.id}-${i + 1}.${item.type === "video" ? "mp4" : "jpg"}`;
+      const mimeType = item.type === "video" ? "video/mp4" : ["image/jpeg","image/png","image/webp","image/gif"].includes(item.mime_type ?? "") ? item.mime_type! : "image/jpeg";
+      const ext = mimeType === "image/jpeg" ? "jpg" : mimeType.split("/")[1];
+      const originalName = `product-hunting-${product.id}-${i + 1}.${ext}`;
       const r = await fetch(`/api/tasks/${taskId}/media`, {
         method: "POST",
         credentials: "include",
