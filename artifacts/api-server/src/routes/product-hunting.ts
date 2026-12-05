@@ -836,7 +836,7 @@ router.post("/product-hunting/bulk-tasks", async (req: Request, res: Response) =
           if (!objectPath || seen.has(objectPath)) continue;
           seen.add(objectPath);
           const video = item.type === "video";
-          const mime = video ? "video/mp4" : ["image/png","image/webp","image/gif","image/jpeg"].includes(item.mime_type ?? "") ? item.mime_type! : "image/jpeg";
+          const mime = video ? "video/mp4" : ["image/png","image/webp","image/gif","image/jpeg","image/avif"].includes(item.mime_type ?? "") ? item.mime_type! : "image/jpeg";
           const ext = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
           await client.query("INSERT INTO task_media(task_id,original_name,file_path,mime_type,is_primary) VALUES($1,$2,$3,$4,$5)",
             [task.id,"product-hunting-"+p.id+"-"+seen.size+"."+ext,objectPath,mime,seen.size===1]);
@@ -884,7 +884,7 @@ router.patch("/product-hunting/:id", async (req: Request, res: Response) => {
       if (req.body.media !== undefined || !Array.isArray(incoming) || incoming.length < 1 || incoming.length > 20 ||
           !incoming.every((m: any) => m && ["image","video"].includes(m.type) && typeof m.url === "string" &&
             /^\/api\/storage\/objects\/uploads\/[a-f0-9-]{36}$/i.test(m.url) &&
-            (m.type === "video" ? m.mime_type === "video/mp4" : ["image/jpeg","image/png","image/webp","image/gif"].includes(m.mime_type)))) {
+            (m.type === "video" ? m.mime_type === "video/mp4" : ["image/jpeg","image/png","image/webp","image/gif","image/avif"].includes(m.mime_type)))) {
         return res.status(400).json({error:"ملفات الوسائط غير صالحة"});
       }
       const clean = Array.from(new Map(incoming.map((m: any) => [m.url, {type:m.type,url:m.url,mime_type:m.mime_type}])).values());
