@@ -129,7 +129,7 @@ export default function ProductHuntingTaskModal({ product, onClose, onDone }: Pr
       const item = media[i];
       const objectPath = mediaObjectPath(item.url);
       if (!objectPath) continue;
-      const mimeType = item.type === "video" ? "video/mp4" : ["image/jpeg","image/png","image/webp","image/gif"].includes(item.mime_type ?? "") ? item.mime_type! : "image/jpeg";
+      const mimeType = item.type === "video" ? "video/mp4" : ["image/jpeg","image/png","image/webp","image/gif","image/avif"].includes(item.mime_type ?? "") ? item.mime_type! : "image/jpeg";
       const ext = mimeType === "image/jpeg" ? "jpg" : mimeType.split("/")[1];
       const originalName = `product-hunting-${product.id}-${i + 1}.${ext}`;
       const r = await fetch(`/api/tasks/${taskId}/media`, {

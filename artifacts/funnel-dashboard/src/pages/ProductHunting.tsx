@@ -304,15 +304,16 @@ export default function ProductHuntingPage() {
     try {
       const newMedia: ProductMedia[] = [];
       for (const [i, file] of pendingMedia.entries()) {
+        const mime = file.type || (/\.avif$/i.test(file.name) ? "image/avif" : "");
         setUploadProgress(`رفع الملف ${i+1} من ${pendingMedia.length}: ${file.name}`);
         let media = uploadedMedia.current.get(file);
         if (!media) {
-          const init = await fetch("/api/storage/uploads/request-url", { method:"POST", credentials:"include", headers:{"Content-Type":"application/json"}, body:JSON.stringify({name:file.name,size:file.size,contentType:file.type}) });
+          const init = await fetch("/api/storage/uploads/request-url", { method:"POST", credentials:"include", headers:{"Content-Type":"application/json"}, body:JSON.stringify({name:file.name,size:file.size,contentType:mime}) });
           const data = await init.json();
           if (!init.ok || typeof data.uploadURL !== "string" || typeof data.objectPath !== "string" || !/^\/objects\/uploads\/[a-f0-9-]{36}$/i.test(data.objectPath)) throw new Error(`تعذر تجهيز رفع ${file.name}`);
-          const up = await fetch(data.uploadURL, {method:"PUT",credentials:"same-origin",headers:{"Content-Type":file.type},body:file});
+          const up = await fetch(data.uploadURL, {method:"PUT",credentials:"same-origin",headers:{"Content-Type":mime},body:file});
           if (!up.ok) throw new Error(`تعذر رفع ${file.name}`);
-          media = {type:file.type.startsWith("video/")?"video":"image",url:"/api/storage"+data.objectPath,mime_type:file.type};
+          media = {type:mime.startsWith("video/")?"video":"image",url:"/api/storage"+data.objectPath,mime_type:mime};
           uploadedMedia.current.set(file,media);
         }
         newMedia.push(media);
@@ -459,11 +460,11 @@ export default function ProductHuntingPage() {
                 </div>
                 <label className="cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-primary/50 bg-primary/5 p-3 text-sm font-medium">
                   <Plus className="h-4 w-4"/> إضافة صور أو فيديوهات من الجهاز
-                  <input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,video/mp4" className="sr-only" onChange={e=>{
+                  <input type="file" multiple accept="image/jpeg,image/png,image/webp,image/gif,image/avif,.avif,video/mp4" className="sr-only" onChange={e=>{
                     const files=Array.from(e.target.files||[]);
                     e.target.value="";
-                    const allowed=["image/jpeg","image/png","image/webp","image/gif","video/mp4"];
-                    if(files.some(f=>!allowed.includes(f.type)||f.size<=0||f.size>50*1024*1024)){setEditMediaError("اختر صور JPG / PNG / WEBP / GIF أو فيديو MP4، بحد أقصى 50 ميجابايت لكل ملف.");return;}
+                    const allowed=["image/jpeg","image/png","image/webp","image/gif","image/avif","video/mp4"];
+                    if(files.some(f=>!allowed.includes(f.type || (/\.avif$/i.test(f.name) ? "image/avif" : ""))||f.size<=0||f.size>50*1024*1024)){setEditMediaError("اختر صور JPG / PNG / WEBP / GIF / AVIF أو فيديو MP4، بحد أقصى 50 ميجابايت لكل ملف.");return;}
                     if(pendingMedia.length+files.length>20){setEditMediaError("يمكن إضافة 20 ملفاً في كل عملية حفظ.");return;}
                     setEditMediaError("");
                     setPendingMedia(prev=>[...prev,...files]);
