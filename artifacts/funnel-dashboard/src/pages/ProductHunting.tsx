@@ -113,6 +113,7 @@ export default function ProductHuntingPage() {
   const [editForm, setEditForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState(false);
   const [pendingMedia, setPendingMedia] = useState<File[]>([]);
+  const [removedMedia, setRemovedMedia] = useState<Set<string>>(new Set());
   const [editMediaError, setEditMediaError] = useState("");
   const [uploadProgress, setUploadProgress] = useState("");
   const uploadedMedia = useRef(new Map<File, ProductMedia>());
@@ -271,6 +272,7 @@ export default function ProductHuntingPage() {
 
   const openEdit = useCallback((item: ProductItem) => {
     setEditing(item);
+    setRemovedMedia(new Set());
     setPendingMedia([]);
     setEditMediaError("");
     setUploadProgress("");
@@ -290,6 +292,7 @@ export default function ProductHuntingPage() {
 
   const closeEdit = useCallback(() => {
     if (saving || saveInFlight.current) return;
+    setRemovedMedia(new Set());
     setPendingMedia([]);
     uploadedMedia.current.clear();
     setEditing(null);
@@ -330,6 +333,7 @@ export default function ProductHuntingPage() {
         description: editForm.description,
         image_url: editForm.image_url || newMedia.find(m=>m.type==="image")?.url || "",
         ...(newMedia.length ? {append_media:newMedia} : {}),
+        ...(removedMedia.size ? {remove_media_urls:[...removedMedia]} : {}),
         category: editForm.category,
         notes: editForm.notes,
         supplier_url: editForm.supplier_url,
@@ -337,7 +341,8 @@ export default function ProductHuntingPage() {
         cost_price: toNumberOrNull(editForm.cost_price),
         cost_currency: editForm.cost_currency || "CNY",
       });
-      setMessage(newMedia.length ? `تم حفظ التفاصيل وإضافة ${newMedia.length} ملف` : "تم حفظ تفاصيل المنتج");
+      setMessage(`تم حفظ التفاصيل${newMedia.length ? ` وإضافة ${newMedia.length} ملف` : ""}${removedMedia.size ? ` وحذف ${removedMedia.size} مرفق` : ""}`);
+      setRemovedMedia(new Set());
       setPendingMedia([]);
       uploadedMedia.current.clear();
       setEditing(null);
@@ -349,7 +354,7 @@ export default function ProductHuntingPage() {
       saveInFlight.current = false;
       setSaving(false);
     }
-  }, [editing, editForm, pendingMedia, patchItem]);
+  }, [editing, editForm, pendingMedia, removedMedia, patchItem]);
 
   const statCards = useMemo(() => [
     { label: "كل المنتجات", value: stats.total ?? 0, Icon: PackageSearch },
@@ -361,6 +366,7 @@ export default function ProductHuntingPage() {
   ], [stats]);
 
   const viewerItem = viewer ? viewer.media[viewer.index] : null;
+  const savedEditMedia: ProductMedia[] = editing ? [...new Map<string, ProductMedia>([...(editing.media ?? []), ...(editing.image_url && !(editing.media ?? []).some(m=>m.url===editing.image_url || m.thumbnail_url===editing.image_url) ? [{type:"image" as const,url:editing.image_url}] : [])].map(m=>[m.url,m] as const)).values()] : [];
 
   return (
     <main className="mx-auto max-w-[1400px] px-4 sm:px-6 lg:px-8 py-6 pb-24 sm:pb-8" dir="rtl">
@@ -450,13 +456,16 @@ export default function ProductHuntingPage() {
 
               <section className="rounded-xl border border-border p-3 grid gap-3">
                 <div className="flex items-center gap-2 font-semibold text-sm"><Images className="h-4 w-4"/> صور وفيديوهات المنتج</div>
-                <p className="text-xs text-muted-foreground">الملفات المحفوظة تظهر في المنتج وتُرفق تلقائياً عند تحويله لتاسك فردي أو جماعي. الملفات الجديدة تُرفع عند حفظ التفاصيل.</p>
+                <p className="text-xs text-muted-foreground">الملفات المحفوظة تظهر في المنتج وتُرفق تلقائياً عند تحويله لتاسك فردي أو جماعي. الملفات الجديدة تُرفع عند حفظ التفاصيل. الحذف من المنتج فقط ولا يؤثر على التاسكات السابقة.</p>
                 <div className="flex flex-wrap gap-2">
-                  {(editing.media?.length ? editing.media : editing.image_url ? [{type:"image" as const,url:editing.image_url}] : []).map((m,i)=>
-                    <div key={m.url+"-"+i} className="relative h-20 w-24 rounded-lg overflow-hidden border border-border bg-muted">
-                      {m.type==="video" ? <video src={m.url} controls preload="metadata" className="w-full h-full object-contain"/> : <img src={m.url} alt="صورة محفوظة" className="w-full h-full object-contain"/>}
-                    </div>
-                  )}
+                  {savedEditMedia.map(m=>{
+                    const removed=removedMedia.has(m.url);
+                    return <div key={m.url} className={`relative h-24 w-28 rounded-lg overflow-hidden border bg-muted ${removed?"border-red-400":"border-border"}`}>
+                      <div className={`w-full h-full ${removed?"opacity-25 pointer-events-none":""}`}>{m.type==="video" ? <video src={m.url} controls preload="metadata" className="w-full h-full object-contain"/> : <img src={m.url} alt="صورة محفوظة" className="w-full h-full object-contain"/>}</div>
+                      {removed ? <button type="button" onClick={()=>setRemovedMedia(prev=>{const next=new Set(prev);next.delete(m.url);return next;})} className="absolute inset-0 m-auto h-8 w-20 rounded-lg bg-background border border-input text-xs font-medium shadow">تراجع</button> : <button type="button" aria-label="حذف المرفق عند الحفظ" title="حذف المرفق عند الحفظ" onClick={()=>setRemovedMedia(prev=>new Set([...prev,m.url]))} className="absolute top-1 left-1 z-10 h-7 w-7 rounded-md bg-background/95 border border-red-300 text-red-600 inline-flex items-center justify-center shadow"><Trash2 className="h-4 w-4"/></button>}
+                    </div>;
+                  })}
+                  {removedMedia.size>0 && <p className="w-full text-xs text-red-600">{removedMedia.size} مرفق سيتم حذفه عند حفظ التفاصيل. لو حذفت الغلاف سيتم اختيار صورة أخرى تلقائياً إن وجدت.</p>}
                 </div>
                 <label className="cursor-pointer inline-flex items-center justify-center gap-2 rounded-xl border border-dashed border-primary/50 bg-primary/5 p-3 text-sm font-medium">
                   <Plus className="h-4 w-4"/> إضافة صور أو فيديوهات من الجهاز
