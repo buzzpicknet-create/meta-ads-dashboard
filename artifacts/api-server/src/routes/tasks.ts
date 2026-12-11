@@ -443,6 +443,38 @@ router.get("/tasks", async (req, res) => {
 });
 
 
+// Inventory bulk task history: same visibility and per-product limit as the individual route.
+router.post("/tasks/by-products", async (req, res) => {
+  const ids: unknown = req.body?.productIds;
+  if (!Array.isArray(ids) || ids.length > 5000 || ids.some(id =>
+    typeof id !== "number" || !Number.isSafeInteger(id) || id === 0 ||
+    id < -2147483647 || id > 2147483647
+  )) {
+    return res.status(400).json({ error: "معرّفات المنتجات غير صحيحة" });
+  }
+  const productIds: number[] = [...new Set<number>(ids)];
+  const grouped: Record<number, unknown[]> = Object.fromEntries(productIds.map(id => [id, []]));
+  if (!productIds.length) return res.json(grouped);
+  const rows = await query<Task & { inventory_product_id: number }>(`
+    SELECT * FROM (
+      SELECT t.*, ROW_NUMBER() OVER (
+        PARTITION BY inventory_product_id ORDER BY created_at DESC, id DESC
+      ) AS inventory_rank
+      FROM tasks t
+      WHERE inventory_product_id = ANY($1::int[])
+        AND ($2::boolean OR assigned_to_id=$3 OR team_id IN (
+          SELECT id FROM buyer_teams WHERE leader_user_id=$3
+        ))
+    ) ranked
+    WHERE inventory_rank <= 20
+    ORDER BY inventory_product_id, created_at DESC, id DESC
+  `, [productIds, req.session!.role === "admin", req.session!.userId]);
+  // Keep the same task shape and inherited notes as the individual route.
+  const withMedia = await attachMedia(rows.map(t => ({ ...t, opus_score: calcScore(t) })));
+  withMedia.forEach((task, index) => grouped[rows[index].inventory_product_id].push(task));
+  return res.json(grouped);
+});
+
 // ── GET /api/tasks/by-product/:productId ─────────────────────────────────────
 
 router.get("/tasks/by-product/:productId", async (req, res) => {

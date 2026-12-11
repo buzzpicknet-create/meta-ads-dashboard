@@ -114,25 +114,27 @@ const TASK_STATUS_COLOR: Record<string, string> = {
   expired: "bg-red-500/20 text-red-400 border-red-500/30",
 };
 
-function ProductTasksBadge({ product, tasks, isAdmin, onCreateTask, onShowHistory, onFetch }: {
-  product: Product;
+function ProductTasksBadge({ tasks, isAdmin, onCreateTask, onShowHistory, onFetch, batchLoading }: {
   tasks: ProductTask[] | undefined;
   isAdmin: boolean;
   onCreateTask: () => void;
   onShowHistory: () => void;
   onFetch: () => void;
+  batchLoading: boolean;
 }) {
-  useEffect(() => { if (!tasks) onFetch(); }, []);
 
   const activeTasks = tasks?.filter(t => t.status === "pending" || t.status === "in_progress") ?? [];
   const hasActive = activeTasks.length > 0;
   const latest = tasks?.[0] ?? null;
 
-  if (!tasks) return <span className="text-[10px] text-muted-foreground animate-pulse">...</span>;
+
 
   return (
     <div className="flex flex-col items-center gap-1">
-      {hasActive ? (
+      {!tasks ? (
+        batchLoading ? <span className="text-[10px] text-muted-foreground animate-pulse">...</span> :
+          <button type="button" onClick={onFetch} className="text-[10px] text-primary hover:underline">تحميل المهام</button>
+      ) : hasActive ? (
         <button onClick={onShowHistory}
           className="flex flex-col items-center gap-0.5 px-2 py-1 rounded-lg border border-blue-500/30 bg-blue-500/10 hover:bg-blue-500/20 transition-colors">
           <span className="text-[10px] font-semibold text-blue-400">
@@ -720,6 +722,7 @@ export default function InventoryPage() {
   // "دون حركة مبيعات" filter data
   const [noMovementIds, setNoMovementIds]     = useState<Set<number> | null>(null);
   const [productTasks, setProductTasks]       = useState<Record<number, ProductTask[]>>({});
+  const [taskBatchLoading, setTaskBatchLoading] = useState(false);
   const [taskHistoryProduct, setTaskHistoryProduct] = useState<Product | null>(null);
   const [openTask, setOpenTask] = useState<ProductTask | null>(null);
   const [salesRates, setSalesRates]           = useState<Record<number, SalesRate> | null>(null);
@@ -733,6 +736,29 @@ export default function InventoryPage() {
 
   const countdown = useCountdown(nextRefresh);
 
+  const fetchAllProductTasks = useCallback(async (products: Product[]) => {
+    setTaskBatchLoading(true);
+    try {
+      const grouped: Record<number, ProductTask[]> = {};
+      for (let offset = 0; offset < products.length; offset += 5000) {
+        const res = await fetch("/api/tasks/by-products", {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          signal: AbortSignal.timeout(30000),
+          body: JSON.stringify({ productIds: products.slice(offset, offset + 5000).map(p => p.id) }),
+        });
+        if (!res.ok) throw new Error(`Tasks API: ${res.status}`);
+        Object.assign(grouped, await res.json());
+      }
+      setProductTasks(grouped);
+    } catch {
+      // Keep existing task history; missing rows can be retried individually.
+    } finally {
+      setTaskBatchLoading(false);
+    }
+  }, []);
+
   const fetchData = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -745,6 +771,7 @@ export default function InventoryPage() {
       if (!statsRes.ok) throw new Error(`Stats API: ${statsRes.status}`);
       const [prod, st] = await Promise.all([prodRes.json(), statsRes.json()]);
       setProducts(prod);
+      void fetchAllProductTasks(prod);
       setStats(st);
       setLastUpdated(new Date());
       setNextRefresh(Date.now() + REFRESH_INTERVAL_MS);
@@ -753,7 +780,7 @@ export default function InventoryPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [fetchAllProductTasks]);
 
   const saveRestockable = async (product: Product) => {
     if (!isAdmin || savingRestock !== null || loading) return;
@@ -762,6 +789,7 @@ export default function InventoryPage() {
     try {
       const res = await fetch(`/api/inventory/products/${product.id}/restockable`, {
         method: "PUT",
+        signal: AbortSignal.timeout(20000),
         credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -778,7 +806,9 @@ export default function InventoryPage() {
         ? { ...p, restockable: result.restockable }
         : p));
     } catch (e) {
-      setError(e instanceof Error ? e.message : "فشل حفظ حالة تجديد المخزون");
+      setError(e instanceof Error && (e.name === "TimeoutError" || e.name === "AbortError")
+        ? "انتهت مهلة الحفظ. حدّث المخزون للتأكد من حالة المنتج قبل إعادة المحاولة."
+        : e instanceof Error ? e.message : "فشل حفظ حالة تجديد المخزون");
     } finally {
       setSavingRestock(null);
     }
@@ -869,7 +899,6 @@ export default function InventoryPage() {
   }, [fetchMediaAssignments]);
 
   const fetchSalesRates = useCallback(async () => {
-    if (salesRates) return;
     setLoadingRates(true);
     try {
       const res = await fetch("/api/inventory/sales-rate", { credentials: "include" });
@@ -881,7 +910,7 @@ export default function InventoryPage() {
     } finally {
       setLoadingRates(false);
     }
-  }, [salesRates]);
+  }, []);
 
   // Keep the selected warehouse and refresh movement data with the inventory.
   useEffect(() => {
@@ -1444,8 +1473,15 @@ export default function InventoryPage() {
                               onClick={() => void saveRestockable(p)}
                               className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] whitespace-nowrap disabled:opacity-60 ${p.restockable ? "border-blue-400/50 bg-blue-500/10 text-blue-600 dark:text-blue-300" : "border-dashed border-border text-muted-foreground hover:border-blue-400 hover:text-blue-600"}`}
                             >
-                              <RefreshCw className={`h-3 w-3 ${savingRestock === p.id ? "animate-spin" : ""}`} />
-                              {p.restockable ? "قابل لتجديد الاستوك" : "تحديد قابلية التجديد"}
+                              {savingRestock === p.id ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : p.restockable ? (
+                                <CheckCircle className="h-3 w-3" />
+                              ) : (
+                                <RefreshCw className="h-3 w-3" />
+                              )}
+                              {savingRestock === p.id ? "جاري الحفظ..." : p.restockable ? "قابل لتجديد الاستوك" : "تحديد قابلية التجديد"}
+                              {p.restockable && savingRestock !== p.id && <X className="h-3 w-3" aria-hidden="true" />}
                             </button>
                           ) : p.restockable ? (
                             <Badge variant="outline" className="gap-1 whitespace-nowrap border-blue-400/50 bg-blue-500/10 text-blue-600 dark:text-blue-300 text-[10px]">
@@ -1497,8 +1533,8 @@ export default function InventoryPage() {
                       </td>}
                       <td className="px-3 py-3 text-center">
                         <ProductTasksBadge
-                          product={p}
                           tasks={productTasks[p.id]}
+                          batchLoading={taskBatchLoading}
                           isAdmin={isAdmin}
                           onFetch={() => fetchProductTasks(p.id)}
                           onCreateTask={() => setTaskProduct(p)}
