@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { query } from "../lib/db.js";
 import { logger } from "../lib/logger.js";
 import { createInboxAndPush, findInventoryResponsibleUserIds } from "../lib/notifications.js";
-import { fallbackInventoryRoles } from "../lib/notification-rules.js";
+import { fallbackInventoryRoles, shouldConsiderInventoryLowStock } from "../lib/notification-rules.js";
 import { requireAdmin } from "../lib/auth-middleware.js";
 
 const router = Router();
@@ -357,6 +357,52 @@ async function fetchAllSalesRates(): Promise<{
   return { results, failedSources };
 }
 
+interface RestockPreference {
+  source_store: SourceStore;
+  source_product_id: string;
+  restockable: boolean;
+  updated_at: Date;
+}
+
+function restockKey(store: SourceStore, sourceProductId: string): string {
+  return JSON.stringify([store, sourceProductId]);
+}
+
+async function getRestockPreferences(): Promise<Map<string, RestockPreference>> {
+  const rows = await query<RestockPreference>(
+    `SELECT source_store, source_product_id, restockable, updated_at FROM inventory_restock_preferences`
+  );
+  return new Map(rows.map(row => [restockKey(row.source_store, row.source_product_id), row]));
+}
+
+router.put("/inventory/products/:productId/restockable", requireAdmin, async (req: Request, res: Response) => {
+  const productId = Number(req.params.productId);
+  const { sourceStore, sourceProductId, restockable } = req.body ?? {};
+  if (
+    !Number.isSafeInteger(productId) ||
+    (sourceStore !== "dealme" && sourceStore !== "buzzpick") ||
+    typeof sourceProductId !== "string" || !sourceProductId ||
+    sourceNumericProductId(sourceStore, sourceProductId) !== productId ||
+    typeof restockable !== "boolean"
+  ) {
+    return res.status(400).json({ error: "بيانات المنتج أو حالة تجديد المخزون غير صحيحة" });
+  }
+  try {
+    await query(
+      `INSERT INTO inventory_restock_preferences (source_store, source_product_id, restockable)
+       VALUES ($1, $2, $3)
+       ON CONFLICT (source_store, source_product_id) DO UPDATE
+       SET restockable = EXCLUDED.restockable, updated_at = NOW()
+       WHERE inventory_restock_preferences.restockable IS DISTINCT FROM EXCLUDED.restockable`,
+      [sourceStore, sourceProductId, restockable]
+    );
+    return res.json({ restockable });
+  } catch (err) {
+    logger.error({ err }, "Failed to save inventory restock preference");
+    return res.status(500).json({ error: "فشل حفظ حالة تجديد المخزون" });
+  }
+});
+
 export async function checkInventoryAlerts(): Promise<void> {
   try {
     const { products } = await fetchAllInventory();
@@ -365,7 +411,9 @@ export async function checkInventoryAlerts(): Promise<void> {
       product_id: number;
       last_stock: number;
       alert_sent_at: Date | null;
-    }>(`SELECT product_id, last_stock, alert_sent_at FROM inventory_stock_state`);
+      updated_at: Date | null;
+    }>(`SELECT product_id, last_stock, alert_sent_at, updated_at FROM inventory_stock_state`);
+    const preferences = await getRestockPreferences();
     const stateMap = new Map(stateRows.map((row) => [row.product_id, row]));
 
     let lowCount = 0;
@@ -375,18 +423,21 @@ export async function checkInventoryAlerts(): Promise<void> {
       const previous = stateMap.get(product.id);
       const previousStock = previous?.last_stock ?? null;
       const alertSentAt = previous?.alert_sent_at ?? null;
-      const isNowLow =
-        product.availableStock > 0 &&
-        product.availableStock <= LOW_STOCK_THRESHOLD;
+      const preference = preferences.get(restockKey(product.sourceStore, product.sourceProductId));
+      const reenabled = preference?.restockable === false && previous?.updated_at != null &&
+        new Date(preference.updated_at).getTime() > new Date(previous.updated_at).getTime();
       const wasLow =
         previousStock !== null &&
         previousStock > 0 &&
         previousStock <= LOW_STOCK_THRESHOLD;
 
-      if (
-        isNowLow &&
-        (previousStock === null || previousStock > LOW_STOCK_THRESHOLD)
-      ) {
+      if (shouldConsiderInventoryLowStock({
+        stock: product.availableStock,
+        previousStock,
+        threshold: LOW_STOCK_THRESHOLD,
+        restockable: preference?.restockable === true,
+        reenabled,
+      })) {
         const dedupMs = ALERT_DEDUP_HOURS * 60 * 60 * 1000;
         const shouldSend =
           !alertSentAt ||
@@ -504,7 +555,11 @@ router.get("/inventory/products", async (_req: Request, res: Response) => {
       "Cache-Control",
       "private, no-store, no-cache, must-revalidate, max-age=0"
     );
-    res.json(result.products);
+    const preferences = await getRestockPreferences();
+    res.json(result.products.map(product => ({
+      ...product,
+      restockable: preferences.get(restockKey(product.sourceStore, product.sourceProductId))?.restockable === true,
+    })));
   } catch (err) {
     logger.error({ err }, "inventory/products failed");
     res.status(502).json({ error: "فشل جلب المخزون من مصادر ERP" });

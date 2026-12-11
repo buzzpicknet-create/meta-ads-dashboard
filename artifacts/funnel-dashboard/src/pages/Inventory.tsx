@@ -24,6 +24,7 @@ interface Product {
   currentStock: number;
   reservedQty?: number;
   availableStock?: number;
+  restockable?: boolean;
   minStock: number;
   sellingPrice: number | null;
   costPrice: number | null;
@@ -701,6 +702,7 @@ export default function InventoryPage() {
   const [taskProduct, setTaskProduct] = useState<Product | null>(null);
 
   const [products, setProducts]       = useState<Product[]>([]);
+  const [savingRestock, setSavingRestock] = useState<number | null>(null);
   const [stats, setStats]             = useState<Stats | null>(null);
   const [loading, setLoading]         = useState(true);
   const [error, setError]             = useState<string | null>(null);
@@ -752,6 +754,35 @@ export default function InventoryPage() {
       setLoading(false);
     }
   }, []);
+
+  const saveRestockable = async (product: Product) => {
+    if (!isAdmin || savingRestock !== null || loading) return;
+    setSavingRestock(product.id);
+    setError(null);
+    try {
+      const res = await fetch(`/api/inventory/products/${product.id}/restockable`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sourceStore: product.sourceStore,
+          sourceProductId: product.sourceProductId,
+          restockable: !product.restockable,
+        }),
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || typeof result.restockable !== "boolean") {
+        throw new Error(result.error || "فشل حفظ حالة تجديد المخزون");
+      }
+      setProducts(prev => prev.map(p => p.id === product.id
+        ? { ...p, restockable: result.restockable }
+        : p));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "فشل حفظ حالة تجديد المخزون");
+    } finally {
+      setSavingRestock(null);
+    }
+  };
 
   const fetchNoMovement = useCallback(async () => {
     setLoadingMovement(true);
@@ -981,7 +1012,7 @@ export default function InventoryPage() {
   const totalUnits     = products.reduce((s, p) => s + available(p), 0);
   // Low-stock banner only for مخزن السوق
   const lowStockList   = products.filter(
-    p => p.warehouseLocation === ALERT_WAREHOUSE && available(p) > 0 && available(p) <= LOW_STOCK_THRESHOLD
+    p => !p.restockable && p.warehouseLocation === ALERT_WAREHOUSE && available(p) > 0 && available(p) <= LOW_STOCK_THRESHOLD
   );
 
   return (
@@ -1402,7 +1433,26 @@ export default function InventoryPage() {
                       </td>
                       <td className="px-3 py-3 text-muted-foreground text-xs">{p.unit}</td>
                       <td className="px-4 py-3 text-center">
-                        <StockBadge stock={available(p)} minStock={p.minStock} />
+                        <div className="flex flex-col items-center gap-1">
+                          <StockBadge stock={available(p)} minStock={p.minStock} />
+                          {isAdmin ? (
+                            <button
+                              type="button"
+                              aria-pressed={!!p.restockable}
+                              title={p.restockable ? "إلغاء قابلية تجديد الاستوك" : "تحديد المنتج كقابل لتجديد الاستوك"}
+                              disabled={savingRestock !== null || loading}
+                              onClick={() => void saveRestockable(p)}
+                              className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] whitespace-nowrap disabled:opacity-60 ${p.restockable ? "border-blue-400/50 bg-blue-500/10 text-blue-600 dark:text-blue-300" : "border-dashed border-border text-muted-foreground hover:border-blue-400 hover:text-blue-600"}`}
+                            >
+                              <RefreshCw className={`h-3 w-3 ${savingRestock === p.id ? "animate-spin" : ""}`} />
+                              {p.restockable ? "قابل لتجديد الاستوك" : "تحديد قابلية التجديد"}
+                            </button>
+                          ) : p.restockable ? (
+                            <Badge variant="outline" className="gap-1 whitespace-nowrap border-blue-400/50 bg-blue-500/10 text-blue-600 dark:text-blue-300 text-[10px]">
+                              <RefreshCw className="h-3 w-3" /> قابل لتجديد الاستوك
+                            </Badge>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="px-3 py-3 text-center">
                         <SalesRateBadge rate={salesRates?.[p.id] ?? null} loading={loadingRates} stock={available(p)} />

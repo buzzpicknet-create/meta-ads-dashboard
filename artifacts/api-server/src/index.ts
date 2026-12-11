@@ -638,6 +638,17 @@ async function runMigrations() {
 
   await initJobsTable();
 
+  // Admin-managed inventory replenishment labels, independent of ERP quantities.
+  await query(`
+    CREATE TABLE IF NOT EXISTS inventory_restock_preferences (
+      source_store TEXT NOT NULL CHECK (source_store IN ('dealme','buzzpick')),
+      source_product_id TEXT NOT NULL,
+      restockable BOOLEAN NOT NULL DEFAULT FALSE,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      PRIMARY KEY (source_store, source_product_id)
+    )
+  `);
+
   // Inventory stock state — tracks last-known stock per product for alert diffing
   await query(`
     CREATE TABLE IF NOT EXISTS inventory_stock_state (

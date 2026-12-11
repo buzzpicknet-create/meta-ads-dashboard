@@ -4,6 +4,7 @@ import {
   assertValidRoles,
   canSeeAiNotification,
   inventoryAlertRecipients,
+  shouldConsiderInventoryLowStock,
   markAllVisibleAiRead,
   mediaRequestCompletedRecipients,
   taskAssignedRecipients,
@@ -99,3 +100,17 @@ test("invalid role is rejected", () => {
   assert.equal(assertValidRoles(["admin", "buyer"]), false);
 });
 
+
+
+test("inventory restock preference suppresses low-stock warnings only", () => {
+  const base = { stock: 5, previousStock: 15, threshold: 10, restockable: false, reenabled: false };
+  assert.equal(shouldConsiderInventoryLowStock(base), true);
+  assert.equal(shouldConsiderInventoryLowStock({ ...base, restockable: true }), false);
+  assert.equal(shouldConsiderInventoryLowStock({ ...base, previousStock: null, restockable: true }), false);
+  assert.equal(shouldConsiderInventoryLowStock({ ...base, previousStock: 5 }), false);
+  assert.equal(shouldConsiderInventoryLowStock({ ...base, previousStock: 5, reenabled: true }), true);
+  assert.equal(shouldConsiderInventoryLowStock({ ...base, stock: 0 }), false);
+  assert.equal(shouldConsiderInventoryLowStock({ ...base, stock: 11 }), false);
+  assert.equal(shouldConsiderInventoryLowStock({ ...base, stock: 10 }), true);
+  assert.equal(shouldConsiderInventoryLowStock({ ...base, reenabled: true, restockable: true }), false);
+});

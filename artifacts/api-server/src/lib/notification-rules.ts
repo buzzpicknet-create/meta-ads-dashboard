@@ -115,3 +115,16 @@ export function markAllVisibleAiRead(
       : notification,
   );
 }
+
+
+// Replenishable products retain accurate stock but do not generate low-stock warnings.
+export function shouldConsiderInventoryLowStock(input: {
+  stock: number;
+  previousStock: number | null;
+  threshold: number;
+  restockable: boolean;
+  reenabled: boolean;
+}): boolean {
+  return !input.restockable && input.stock > 0 && input.stock <= input.threshold &&
+    (input.previousStock === null || input.previousStock > input.threshold || input.reenabled);
+}
