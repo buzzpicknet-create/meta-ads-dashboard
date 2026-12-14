@@ -12,7 +12,60 @@ const ALERT_WAREHOUSE = "مخزن السوق";
 const API = "/api";
 
 
+interface InventoryVariant {
+  variantId: string;
+  name: string;
+  sku: string | null;
+  options: Record<string, string>;
+  physicalQty: number | null;
+  reservedQty: number | null;
+  availableQty: number | null;
+  stockStatus: string;
+  updatedAt: string | null;
+}
+
+const VARIANT_STATUS_LABELS: Record<string, string> = {
+  stale: "يحتاج تحديث",
+  not_allocated: "الكمية غير موزعة",
+  unresolved_reservations: "الحجوزات غير محددة",
+  shared_inventory: "مخزون مشترك",
+};
+
+function VariantStockDetails({ variants }: { variants?: InventoryVariant[] }) {
+  if (!variants?.length) return null;
+  return (
+    <div className="mt-2 space-y-1 text-[11px] font-normal">
+      {variants.map(v => {
+        const options = Object.entries(v.options ?? {});
+        const label = options.map(([key, value]) => {
+          const k = key.toLowerCase();
+          return k === "color" || k === "colour" ? `اللون: ${value}` :
+            k === "size" ? `المقاس: ${value}` :
+            /^option\d+$/.test(k) ? value : `${key}: ${value}`;
+        }).join(" • ");
+        const known = v.stockStatus === "current" && typeof v.availableQty === "number" && Number.isFinite(v.availableQty);
+        return (
+          <div key={v.variantId} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 border-r-2 border-border pr-2">
+            <span className="text-muted-foreground" title={v.name}>{label || v.name || v.sku || "فارينت"}</span>
+            {known ? (
+              <span className={`font-semibold tabular-nums whitespace-nowrap ${v.availableQty! <= 0 ? "text-red-500" : "text-emerald-600 dark:text-emerald-400"}`}>
+                {v.availableQty} قطعة
+              </span>
+            ) : (
+              <span className="text-amber-600 dark:text-amber-400">
+                {VARIANT_STATUS_LABELS[v.stockStatus] || "الكمية غير مؤكدة"}
+                {typeof v.physicalQty === "number" && Number.isFinite(v.physicalQty) && v.stockStatus === "unresolved_reservations" ? ` (فعلي: ${v.physicalQty})` : ""}
+              </span>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 interface Product {
+  variants?: InventoryVariant[];
   id: number;
   sourceProductId: string;
   sourceStore: "dealme" | "buzzpick";
@@ -1455,6 +1508,7 @@ export default function InventoryPage() {
                           )}
 
                         </div>
+                        <VariantStockDetails variants={p.variants} />
                       </td>
                       <td className="px-3 py-3 text-muted-foreground font-mono text-xs">{p.sku || "—"}</td>
                       <td className="px-3 py-3">
