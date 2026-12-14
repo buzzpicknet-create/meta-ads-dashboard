@@ -41,7 +41,42 @@ const INVENTORY_SOURCES: InventorySource[] = [
   },
 ];
 
+interface InventoryVariant {
+  variantId: string;
+  name: string;
+  sku: string | null;
+  options: Record<string, string>;
+  physicalQty: number | null;
+  reservedQty: number | null;
+  availableQty: number | null;
+  stockStatus: string;
+  updatedAt: string | null;
+}
+
+function normalizeVariants(input: unknown): InventoryVariant[] {
+  if (!Array.isArray(input)) return [];
+  const qty = (value: unknown): number | null =>
+    typeof value === "number" && Number.isFinite(value) ? value : null;
+  return input.flatMap((v): InventoryVariant[] => {
+    if (!v || typeof v !== "object" || typeof v.variantId !== "string" || !v.variantId) return [];
+    const stockStatus = typeof v.stockStatus === "string" ? v.stockStatus : "unknown";
+    return [{
+      variantId: v.variantId,
+      name: typeof v.name === "string" ? v.name : "",
+      sku: typeof v.sku === "string" ? v.sku : null,
+      options: v.options && typeof v.options === "object" && !Array.isArray(v.options)
+        ? Object.fromEntries(Object.entries(v.options).filter(([, value]) => typeof value === "string")) as Record<string, string> : {},
+      physicalQty: qty(v.physicalQty),
+      reservedQty: qty(v.reservedQty),
+      availableQty: stockStatus === "current" ? qty(v.availableQty) : null,
+      stockStatus,
+      updatedAt: typeof v.updatedAt === "string" ? v.updatedAt : null,
+    }];
+  });
+}
+
 interface InventoryProduct {
+  variants: InventoryVariant[];
   id: number;
   sourceProductId: string;
   sourceStore: SourceStore;
@@ -62,6 +97,7 @@ interface InventoryProduct {
 }
 
 interface ErpInventoryItem {
+  variants?: unknown;
   productId: string;
   name: string;
   sku: string;
@@ -205,6 +241,7 @@ async function fetchInventorySource(source: InventorySource): Promise<InventoryP
       products.push({
         id: sourceNumericProductId(source.key, sourceProductId),
         sourceProductId,
+        variants: normalizeVariants(item.variants),
         sourceStore: source.key,
         storeName: source.label,
         name: item.name || "",
